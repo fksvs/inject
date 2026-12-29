@@ -29,6 +29,10 @@ install: $(TARGET)
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/$(TARGET)
 
-.PHONY: clean debug install uninstall
+# Run the tests (needs python3 and unprivileged user namespaces, not root)
+test: $(TARGET)
+	python3 tests/test_inject.py
+
+.PHONY: clean debug install uninstall test
 clean:
 	rm -f $(TARGET) $(OBJECTS)

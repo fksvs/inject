@@ -7,3 +7,6 @@
 # ignore executable
 *.out
 inject
+
+# ignore python cache
+__pycache__/
