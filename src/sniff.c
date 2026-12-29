@@ -1,22 +1,23 @@
 #define _GNU_SOURCE
 
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
-#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <arpa/inet.h>
-#include <linux/filter.h>
 #include <linux/if_arp.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
 #include <sys/socket.h>
 #include "capture.h"
 #include "decode.h"
+#include "filter.h"
 #include "headers.h"
 #include "options.h"
+#include "parse.h"
 #include "pcap.h"
 #include "sniff.h"
 #include "usage.h"
@@ -28,59 +29,21 @@
 #define HEADROOM 18
 #define VLAN_TAG_LEN 4
 
-/* Let the kernel drop packets that would not be printed. Waking up for each of
- * them is slow and makes the queue overflow, which loses wanted packets. */
-static int open_sniffer(int flags)
+struct sniff_options {
+	struct filter filter;
+	const char *iface;
+	const char *file_name;
+	unsigned long count; /* stop after this many packets, 0 is never */
+};
+
+/* The kernel drops what we do not want. Waking up for each of those packets
+ * is slow and makes the queue overflow, which loses wanted ones. */
+static int open_sniffer(const struct sniff_options *opts)
 {
-	struct sock_filter code[16];
-	struct sock_fprog program = { 0, code };
-	const struct sock_filter accept = BPF_STMT(BPF_RET | BPF_K, UINT32_MAX);
-	const struct sock_filter drop = BPF_STMT(BPF_RET | BPF_K, 0);
-	const struct {
-		int flag;
-		uint8_t protocol;
-	} transports[] = {
-		{ ICMP_FLAG, IPPROTO_ICMP },
-		{ TCP_FLAG, IPPROTO_TCP },
-		{ UDP_FLAG, IPPROTO_UDP },
-	};
-	unsigned short len = 0;
-	size_t ind;
+	static struct sock_filter code[MAX_FILTER_CODE];
+	struct sock_fprog program = compile_filter(&opts->filter, code);
 
-	if (flags & ETH_FLAG) {
-		return open_capture(SOCK_RAW, ETH_P_ALL, NULL);
-	}
-
-	/* the SKF offsets work with and without an ethernet header */
-	code[len++] = (struct sock_filter)BPF_STMT(
-		BPF_LD | BPF_W | BPF_ABS, SKF_AD_OFF + SKF_AD_PROTOCOL);
-	if (flags & ARP_FLAG) {
-		code[len++] = (struct sock_filter)BPF_JUMP(
-			BPF_JMP | BPF_JEQ | BPF_K, ETH_P_ARP, 0, 1);
-		code[len++] = accept;
-	}
-	code[len++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
-						   ETH_P_IP, 1, 0);
-	code[len++] = drop;
-	if (flags & IP_FLAG) {
-		code[len++] = accept;
-	} else {
-		code[len++] = (struct sock_filter)BPF_STMT(
-			BPF_LD | BPF_B | BPF_ABS,
-			SKF_NET_OFF + (int)offsetof(ip_hdr, protocol));
-		for (ind = 0; ind < 3; ind += 1) {
-			if (flags & transports[ind].flag) {
-				code[len++] = (struct sock_filter)BPF_JUMP(
-					BPF_JMP | BPF_JEQ | BPF_K,
-					transports[ind].protocol, 0, 1);
-				code[len++] = accept;
-			}
-		}
-		code[len++] = drop;
-	}
-
-	program.len = len;
-	return open_capture(SOCK_RAW, ETH_P_ALL, &program);
+	return open_capture(opts->iface, SOCK_RAW, ETH_P_ALL, &program);
 }
 
 static volatile sig_atomic_t stop_signal = 0;
@@ -107,32 +70,74 @@ static void wait_packet(int sockfd)
 	sigprocmask(SIG_SETMASK, &old, NULL);
 }
 
-static int parse_flags(int argc, char *argv[], const char **file_name)
+static void parse_sniff_options(int argc, char *argv[],
+				struct sniff_options *opts)
 {
-	int opt, flags = 0;
+	struct filter *filter = &opts->filter;
+	int opt;
 
-	while ((opt = getopt(argc, argv, "eaictuhw:")) != -1) {
+	memset(opts, 0, sizeof(*opts));
+
+	while ((opt = getopt(argc, argv,
+			     "eaictuhw:I:n:H:S:D:P:s:d:f:M:K:")) != -1) {
 		switch (opt) {
 		case 'e':
-			flags |= ETH_FLAG;
+			filter->protocols |= ETH_FLAG;
 			break;
 		case 'a':
-			flags |= ARP_FLAG;
+			filter->protocols |= ARP_FLAG;
 			break;
 		case 'i':
-			flags |= IP_FLAG;
+			filter->protocols |= IP_FLAG;
 			break;
 		case 'c':
-			flags |= ICMP_FLAG;
+			filter->protocols |= ICMP_FLAG;
 			break;
 		case 't':
-			flags |= TCP_FLAG;
+			filter->protocols |= TCP_FLAG;
 			break;
 		case 'u':
-			flags |= UDP_FLAG;
+			filter->protocols |= UDP_FLAG;
 			break;
 		case 'w':
-			*file_name = optarg;
+			opts->file_name = optarg;
+			break;
+		case 'I':
+			opts->iface = optarg;
+			break;
+		case 'n':
+			opts->count = parse_number(optarg, "packet count", 1,
+						   ULONG_MAX - 1);
+			break;
+		case 'H':
+			add_addresses(&filter->any_ip, optarg);
+			break;
+		case 'S':
+			add_addresses(&filter->src_ip, optarg);
+			break;
+		case 'D':
+			add_addresses(&filter->dst_ip, optarg);
+			break;
+		case 'P':
+			add_ports(&filter->any_port, optarg);
+			break;
+		case 's':
+			add_ports(&filter->src_port, optarg);
+			break;
+		case 'd':
+			add_ports(&filter->dst_port, optarg);
+			break;
+		case 'f':
+			parse_tcp_flags(optarg, &filter->flags_set,
+					&filter->flags_clear);
+			break;
+		case 'M':
+			parse_mac_address(optarg, filter->src_mac);
+			filter->src_mac_set = 1;
+			break;
+		case 'K':
+			parse_mac_address(optarg, filter->dst_mac);
+			filter->dst_mac_set = 1;
 			break;
 		case 'h':
 			sniff_usage();
@@ -144,7 +149,9 @@ static int parse_flags(int argc, char *argv[], const char **file_name)
 
 	check_extra_args(argc, argv);
 
-	return flags ? flags : ALL;
+	if (filter->protocols == 0) {
+		filter->protocols = ALL;
+	}
 }
 
 /* A pcap file holds one kind of frame, so make the packet an ethernet frame
@@ -194,21 +201,24 @@ void sniff_network(int argc, char *argv[])
 	static char buffer[HEADROOM + sizeof(eth_hdr) + MAX_PACKET]
 		__attribute__((aligned(4)));
 	char *packet = buffer + HEADROOM;
-	const char *file_name = NULL;
-	int flags = parse_flags(argc, argv, &file_name);
-	int sockfd = open_sniffer(flags);
-	int print = !file_name || strcmp(file_name, "-");
-	unsigned long saved = 0;
+	struct sniff_options opts;
+	unsigned long count = 0;
+	int sockfd, print, flags;
 	struct capture_info info;
 	struct sigaction action;
 	FILE *file = NULL;
+
+	parse_sniff_options(argc, argv, &opts);
+	flags = opts.filter.protocols;
+	print = !opts.file_name || strcmp(opts.file_name, "-");
+	sockfd = open_sniffer(&opts);
 
 	/* write in large blocks when busy, but at once when idle */
 	setvbuf(stdout, NULL, _IOFBF, OUTPUT_SIZE);
 
 	/* only now, so that a failure above does not empty an existing file */
-	if (file_name) {
-		file = pcap_open(file_name, sizeof(buffer));
+	if (opts.file_name) {
+		file = pcap_open(opts.file_name, sizeof(buffer));
 	}
 
 	memset(&action, 0, sizeof(action));
@@ -216,7 +226,7 @@ void sniff_network(int argc, char *argv[])
 	sigaction(SIGINT, &action, NULL);
 	sigaction(SIGTERM, &action, NULL);
 
-	while (!stop_signal) {
+	while (!stop_signal && (opts.count == 0 || count < opts.count)) {
 		if (!receive_packet(sockfd, packet, sizeof(buffer) - HEADROOM,
 				    &info)) {
 			fflush(stdout);
@@ -251,17 +261,21 @@ void sniff_network(int argc, char *argv[])
 
 		if (file) {
 			save_packet(file, packet, &info);
-			saved += 1;
 		}
+		count += 1;
 	}
 
 	fflush(stdout);
 	if (file) {
 		pcap_flush(file);
-		print_summary(sockfd, saved);
+		print_summary(sockfd, count);
 	}
 
-	/* end the way the signal would have ended us */
-	signal(stop_signal, SIG_DFL);
-	raise(stop_signal);
+	close(sockfd);
+
+	if (stop_signal) {
+		/* end the way the signal would have ended us */
+		signal(stop_signal, SIG_DFL);
+		raise(stop_signal);
+	}
 }

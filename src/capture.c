@@ -4,12 +4,14 @@
 #include <sys/socket.h>
 #include "capture.h"
 #include "error.h"
+#include "interface.h"
 #include "socket.h"
 
 /* Bytes of packets the kernel keeps while we are busy */
 #define QUEUE_SIZE (8 * 1024 * 1024)
 
-int open_capture(int type, int protocol, const struct sock_fprog *filter)
+int open_capture(const char *iface, int type, int protocol,
+		 const struct sock_fprog *filter)
 {
 	/* nothing is received before bind(), so the filter misses nothing */
 	int sockfd = open_packet_socket(type);
@@ -30,6 +32,9 @@ int open_capture(int type, int protocol, const struct sock_fprog *filter)
 	memset(&addr, 0, sizeof(addr));
 	addr.sll_family = AF_PACKET;
 	addr.sll_protocol = htons(protocol);
+	if (iface) {
+		addr.sll_ifindex = get_iface_index(iface);
+	}
 
 	if (setsockopt(sockfd, SOL_SOCKET, SO_TIMESTAMP, &enable,
 		       sizeof(enable)) == -1 ||

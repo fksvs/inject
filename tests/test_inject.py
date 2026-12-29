@@ -11,6 +11,7 @@ need no root and cannot reach the real network. Inside it, `va` (10.0.0.1) and
 import fcntl
 import os
 import pty
+import random
 import select
 import signal
 import socket
@@ -428,15 +429,17 @@ TCP = struct.pack("!HHIIBBHHH", 3333, 4444, 0x01020304, 5, 0x50, 0x12, 100,
                   0xBEEF, 0)
 
 
+def capturing():
+    """Number of sockets that receive all protocols."""
+    with open("/proc/net/packet") as f:
+        return sum(line.split()[3] == "0003" for line in f)
+
+
 class SniffCase(Case):
     def sniff(self, frames, *flags, tty=True, poke=None, check=None,
               raw=False):
         """Output of `inject sniff` while the given frames are sent."""
-        def sockets():
-            with open("/proc/net/packet") as f:
-                return len(f.readlines())
-
-        before = sockets()
+        before = capturing()
         out, child = pty.openpty() if tty else os.pipe()
         self.addCleanup(os.close, out)
         proc = subprocess.Popen([INJECT, "sniff", *flags], stdout=child,
@@ -444,7 +447,7 @@ class SniffCase(Case):
         os.close(child)
         try:
             deadline = time.time() + 5
-            while sockets() == before and time.time() < deadline:
+            while capturing() == before and time.time() < deadline:
                 time.sleep(0.01)
             if poke:
                 poke(proc)
@@ -651,6 +654,292 @@ class Pcap(SniffCase):
     def test_unwritable(self):
         self.rejects("sniff", "-w", "/nonexistent/x")
         self.rejects("sniff", "-w", "/dev/full")
+
+
+def in_list(value, items):
+    return not items or any(low <= value <= high for low, high in items)
+
+
+class Rule:
+    """What a set of sniff options should capture, written independently."""
+
+    LETTERS = {"e": "eth", "a": "arp", "i": "ip", "c": 1, "t": 6, "u": 17}
+
+    def __init__(self, args):
+        self.protocols, self.lists, self.macs = set(), {}, {}
+        self.on = self.off = 0
+        args = args.split()
+        while args:
+            opt = args.pop(0)[1:]
+            if opt in self.LETTERS:
+                self.protocols.add(self.LETTERS[opt])
+                continue
+            value = args.pop(0)
+            for item in value.split(","):
+                if opt in "HSD":
+                    addr, _, bits = item.partition("/")
+                    size = 1 << (32 - int(bits or 32))
+                    low = struct.unpack("!I", socket.inet_aton(addr))[0]
+                    low -= low % size
+                    self.lists.setdefault(opt, []).append(
+                        (low, low + size - 1))
+                elif opt in "Psd":
+                    low, _, high = item.partition("-")
+                    self.lists.setdefault(opt, []).append(
+                        (int(low), int(high or low)))
+                elif opt == "f":
+                    bit = 1 << ["fin", "syn", "rst", "psh", "ack",
+                                "urg"].index(item.lstrip("-"))
+                    if item[0] == "-":
+                        self.off |= bit
+                    else:
+                        self.on |= bit
+                else:
+                    self.macs[opt] = mac(item)
+        self.protocols = self.protocols or {"eth"}
+
+    def pair(self, both, first, second, src, dst):
+        """Lists for source, destination and either of them."""
+        get = self.lists.get
+        return (in_list(src, get(first)) and in_list(dst, get(second)) and
+                (in_list(src, get(both)) or in_list(dst, get(both))))
+
+    def matches(self, f):
+        everything = "eth" in self.protocols
+        addresses = any(self.lists.get(k) for k in "HSD")
+        ports = any(self.lists.get(k) for k in "Psd")
+        flags = self.on or self.off
+        if self.macs.get("K", f[:6]) != f[:6] or \
+           self.macs.get("M", f[6:12]) != f[6:12]:
+            return False
+        kind, p = f[12:14], f[14:]
+        if kind == b"\x08\x06":
+            if ports or flags or not self.protocols & {"eth", "arp"}:
+                return False
+            if not addresses:
+                return True
+            return len(p) >= 28 and self.pair(
+                "H", "S", "D", *struct.unpack("!I6xI", p[14:28]))
+        if kind != b"\x08\x00":
+            return everything and not (addresses or ports or flags)
+        if addresses and not (len(p) >= 20 and self.pair(
+                "H", "S", "D", *struct.unpack("!II", p[12:20]))):
+            return False
+        if not self.protocols & {"eth", "ip"} and \
+           p[9] not in self.protocols:
+            return False
+        if not (ports or flags):
+            return bool(self.protocols & {"eth", "ip", 1, 6, 17})
+        if p[9] not in ((6,) if flags else (6, 17)) or \
+           struct.unpack("!H", p[6:8])[0] & 0x1FFF:
+            return False
+        t = p[(p[0] & 15) * 4:]
+        # a port that was cut off matches nothing
+        sport = struct.unpack("!H", t[:2])[0] if len(t) >= 2 else -1
+        dport = struct.unpack("!H", t[2:4])[0] if len(t) >= 4 else -1
+        if ports and not self.pair("P", "s", "d", sport, dport):
+            return False
+        return not flags or (len(t) > 13 and
+                             t[13] & (self.on | self.off) == self.on)
+
+
+def sample_frames():
+    """Unique frames that differ in everything a filter looks at."""
+    out = []
+    addresses = ["10.0.0.2", "10.0.0.99", "10.0.1.2", "192.168.7.7",
+                 "255.255.255.255"]
+    ports = [0, 53, 80, 81, 1024, 65535]
+    rng = random.Random(1)
+
+    def add(frame, src, dst):
+        packet = bytearray(frame)
+        packet[26:34] = socket.inet_aton(src) + socket.inet_aton(dst)
+        packet[18:20] = struct.pack("!H", len(out) + 1)  # unique id
+        packet[6:12] = mac(rng.choice([VB_MAC, "02:00:00:00:01:02"]))
+        packet[:6] = mac(rng.choice([VA_MAC, "ff:ff:ff:ff:ff:ff",
+                                     "02:00:01:00:00:01"]))
+        out.append(bytes(packet))
+
+    for _ in range(120):
+        sport, dport = rng.choice(ports), rng.choice(ports)
+        tcp = struct.pack("!HHIIBBHHH", sport, dport, 0, 0, 0x50,
+                          rng.choice([0, 1, 2, 4, 16, 18, 17, 24, 63, 194]),
+                          0, 0, 0)
+        udp = struct.pack("!HHHH", sport, dport, 8, 0)
+        proto, body = rng.choice([(6, tcp), (6, tcp), (17, udp),
+                                  (1, bytes(8)), (47, tcp), (6, tcp[:6]),
+                                  (17, udp[:3])])
+        add(ipv4(proto, body, options=rng.choice([b"", b"", b"\1" * 8]),
+                 frag=rng.choice([0, 0, 0, 0x2000, 0x4000, 5])),
+            rng.choice(addresses), rng.choice(addresses))
+    add(ipv4(17, struct.pack("!HHHH", 1024, 1086, 8, 0)), "10.0.0.2",
+        "10.0.31.2")
+    for n in range(12):
+        src, dst = rng.choice(addresses), rng.choice(addresses)
+        out.append(ETH + b"\x08\x06" + bytes.fromhex("0001080006040001") +
+                   bytes([n]) * 6 + socket.inet_aton(src) + bytes(6) +
+                   socket.inet_aton(dst))
+    out.append(ETH + b"\x08\x06" + b"short")
+    out.append(ETH + b"\x88\xb5" + b"other")
+    return out
+
+
+class FilterCase(Case):
+    def compare(self, rules):
+        """Run a sniffer for every rule at once and compare with Rule."""
+        frames = sample_frames()
+        self.assertEqual(len(set(frames)), len(frames))
+        before, procs = capturing(), []
+        for rule in rules:
+            out = tempfile.TemporaryFile()
+            self.addCleanup(out.close)
+            procs.append((rule, out, subprocess.Popen(
+                [INJECT, "sniff", "-I", "va", "-w", "-", *rule.split()],
+                stdout=out, stderr=subprocess.PIPE)))
+        try:
+            deadline = time.time() + 10
+            while capturing() < before + len(rules) and \
+                    time.time() < deadline:
+                time.sleep(0.01)
+            for frame in frames:
+                self.sock.send(frame)
+            time.sleep(0.4)
+        finally:
+            for _, _, proc in procs:
+                proc.send_signal(signal.SIGINT)
+        for rule, out, proc in procs:
+            with self.subTest(rule):
+                err = proc.communicate(timeout=5)[1]
+                self.assertEqual(proc.returncode, -signal.SIGINT, err)
+                out.seek(0)
+                known = set(frames)
+                got = [f for _, f in read_pcap(out.read()) if f in known]
+                want = [f for f in frames if Rule(rule).matches(f)]
+                self.assertEqual([frames.index(f) for f in got],
+                                 [frames.index(f) for f in want])
+                self.matched = getattr(self, "matched", 0) + bool(want)
+
+
+class Filter(FilterCase):
+    def test_each_option(self):
+        rules = ["", "-e", "-a", "-i", "-c", "-t", "-u", "-e -t",
+                 "-H 10.0.0.2", "-S 10.0.0.2", "-D 10.0.0.2",
+                 "-H 10.0.0.0/24", "-H 10.0.0.77/24", "-H 0.0.0.0/0",
+                 "-H 10.0.1.2,192.168.0.0/16", "-H 10.0.1.2 -H 192.168.7.7",
+                 "-H 10.0.0.2 -H 10.0.0.99", "-S 10.0.0.2 -D 10.0.0.99",
+                 "-D 255.255.255.255", "-a -H 10.0.0.2", "-e -H 10.0.0.2",
+                 "-P 80", "-s 80", "-d 80", "-P 80-81", "-P 0", "-P 65535",
+                 "-P 0-65535", "-P 53,1024-65535", "-t -P 80", "-u -P 53",
+                 "-i -P 80", "-s 53 -d 80", "-f syn", "-f syn,-ack",
+                 "-f -syn", "-f syn,ack", "-f syn -f ack", "-t -f rst",
+                 "-f -fin,-syn,-rst,-psh,-ack,-urg", "-e -f syn",
+                 "-M " + VB_MAC, "-K " + VA_MAC, "-K ff:ff:ff:ff:ff:ff",
+                 "-a -M " + VB_MAC, "-t -S 10.0.0.0/16 -d 80 -f -rst -M " +
+                 VB_MAC]
+        self.compare(rules)
+        self.assertGreater(self.matched, len(rules) * 0.8)
+
+    def test_random_combinations(self):
+        rng = random.Random(int(os.environ.get("SEED", "7")))
+        nets = ["10.0.0.2", "10.0.0.99", "10.0.0.0/24", "10.0.0.0/15",
+                "192.168.7.7", "128.0.0.0/1", "0.0.0.0/0"]
+        ports = ["0", "53", "80", "80-81", "54-1024", "1025-65535"]
+        flags = ["fin", "syn", "ack", "-rst", "-psh", "-urg"]
+
+        def some(values):
+            return ",".join(rng.sample(values, rng.randint(1, 3)))
+
+        rules = []
+        while len(rules) < 100:
+            parts = [p for p in ("-a", "-i", "-t", "-u", "-c", "-e")
+                     if rng.random() < 0.15]
+            for opt, values in (("-H", nets), ("-S", nets), ("-D", nets),
+                                ("-P", ports), ("-s", ports), ("-d", ports),
+                                ("-f", flags)):
+                if rng.random() < 0.25:
+                    parts += [opt, some(values)]
+            if rng.random() < 0.1:
+                parts += ["-M", VB_MAC]
+            rule = " ".join(parts)
+            # impossible combinations are refused, see test_impossible
+            wanted = Rule(rule).protocols & {"eth", "ip", 6, 17}
+            if "-f" in parts and not wanted - {17} or \
+               any(o in parts for o in ("-P", "-s", "-d")) and not wanted:
+                continue
+            rules.append(rule)
+        self.compare(rules)
+        self.assertGreater(self.matched, 30)
+
+    def test_longest_filter(self):
+        nets = ",".join("10.0.%d.2" % (31 - n) for n in range(32))
+        ports = ",".join(str(1024 + 2 * (31 - n)) for n in range(32))
+        self.compare(["-H %s -S %s -D %s -P %s -s %s -d %s" %
+                      ((nets,) * 3 + (ports,) * 3),
+                      "-H " + nets, "-P " + ports])
+        self.assertEqual(self.matched, 3)
+
+
+class FilterOptions(SniffCase):
+    def test_impossible(self):
+        for args in ("-a -P 80", "-c -s 1", "-u -f syn", "-a -f syn",
+                     "-c -u -f -ack"):
+            with self.subTest(args):
+                self.rejects("sniff", *args.split())
+
+    def test_bad_values(self):
+        for args in ("-H x", "-H 10.0.0.1/33", "-H 10.0.0.1/", "-H 10.0.0.1,",
+                     "-H ,10.0.0.1", "-S 10.0.0", "-D 10.0.0.1/-1",
+                     "-P 65536", "-P 80-", "-P -80", "-P 81-80", "-P 80,,81",
+                     "-s x", "-d 1-2-3", "-f sin", "-f syn,-syn", "-f -",
+                     "-f syn,", "-M x", "-K 1:2:3:4:5:6", "-n 0", "-n x",
+                     "-I nope0", "-I " + "a" * 40,
+                     "-P " + ",".join(["1"] * 33)):
+            with self.subTest(args):
+                try:
+                    self.rejects("sniff", *args.split())
+                except subprocess.TimeoutExpired:
+                    self.fail("kept running")
+
+    def test_dash_is_only_for_filters(self):
+        self.rejects("tcp", "-D", DST, "-f", "-syn")
+
+    def test_interface(self):
+        for iface, count in (("va", 1), ("vb", 1), ("da", 0)):
+            with self.subTest(iface):
+                text = self.sniff([ipv4(17, UDP)], "-u", "-I", iface)
+                self.assertEqual(text.count("1111 --> 2222"), count)
+
+    def test_mac_filter_without_ethernet(self):
+        tun = self.open_tun()
+        text = self.sniff([], "-i", "-M", "00:00:00:00:00:00",
+                          poke=lambda proc: os.write(tun, ipv4(17, UDP)[14:]))
+        self.assertEqual(text, "")
+
+    def test_filter_without_ethernet(self):
+        tun = self.open_tun()
+        for port, count in (("2222", 1), ("2223", 0)):
+            text = self.sniff([], "-I", "tun0", "-u", "-H", "10.0.0.99", "-d",
+                              port, poke=lambda proc: os.write(
+                                  tun, ipv4(17, UDP)[14:]))
+            self.assertEqual(text.count("1111 --> 2222"), count)
+
+    def test_count(self):
+        with tempfile.NamedTemporaryFile() as out:
+            before = capturing()
+            proc = subprocess.Popen([INJECT, "sniff", "-u", "-I", "va", "-n",
+                                     "3", "-w", out.name],
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True)
+            while capturing() == before:
+                time.sleep(0.01)
+            for _ in range(5):
+                self.sock.send(ipv4(17, UDP))
+                self.sock.send(ipv4(6, TCP))
+            text, err = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(text.count("udp"), 3)
+            self.assertIn("3 packets saved", err)
+            self.assertEqual(len(read_pcap(out.read())), 3)
 
 
 def build_ipv4(src, dst, proto, body):

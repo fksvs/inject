@@ -92,6 +92,13 @@ Sniffing only TCP and UDP packets:
 inject sniff -t -u
 ```
 ---
+Sniffing only what you are interested in. A packet must match all options, and lists match any of their items:
+```console
+inject sniff -I wlp5s0 -H 192.168.1.0/24 -P 80,443      # web traffic of a network
+inject sniff -t -f syn,-ack -d 1-1024                   # new connections to low ports
+inject sniff -u -D 8.8.8.8,1.1.1.1 -d 53 -n 10          # the first 10 DNS queries
+```
+---
 Sniffing UDP packets and saving them to a pcap file, which Wireshark and tcpdump can open:
 ```console
 inject sniff -u -w capture.pcap

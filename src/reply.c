@@ -19,7 +19,7 @@ int open_replies(int protocol, const void *sent)
 	uint32_t address;
 
 	if (protocol != ETH_P_IP) {
-		return open_capture(SOCK_DGRAM, protocol, NULL);
+		return open_capture(NULL, SOCK_DGRAM, protocol, NULL);
 	}
 
 	/* only what is addressed to the source of our packet */
@@ -33,7 +33,7 @@ int open_replies(int protocol, const void *sent)
 	};
 	struct sock_fprog filter = { sizeof(code) / sizeof(*code), code };
 
-	return open_capture(SOCK_DGRAM, protocol, &filter);
+	return open_capture(NULL, SOCK_DGRAM, protocol, &filter);
 }
 
 static int is_arp_reply(const arp_hdr *sent, const arp_hdr *arph, size_t len)

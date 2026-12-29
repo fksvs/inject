@@ -18,10 +18,11 @@ struct capture_info {
 	uint16_t vlan_protocol, vlan_tag;
 };
 
-/* Capture on all interfaces. type is SOCK_RAW for whole frames or SOCK_DGRAM
+/* Capture on one interface, or on all if iface is NULL. type is SOCK_RAW for whole frames or SOCK_DGRAM
  * to leave out the link layer header, protocol is ETH_P_*, filter may be
  * NULL. */
-int open_capture(int type, int protocol, const struct sock_fprog *filter);
+int open_capture(const char *iface, int type, int protocol,
+		 const struct sock_fprog *filter);
 
 /* Return 0 at once if no packet is waiting */
 int receive_packet(int sockfd, void *buffer, size_t size,
