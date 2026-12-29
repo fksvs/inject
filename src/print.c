@@ -1,14 +1,30 @@
 #include <stdio.h>
-#include <string.h>
-
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
+#include "print.h"
 
-#include "output.h"
-#include "type.h"
+const char *const tcp_flag_names[TCP_FLAG_COUNT] = { "fin", "syn", "rst",
+						     "psh", "ack", "urg" };
 
-static void print_mac_address(unsigned char *mac)
+static const char *const icmp_type_names[] = {
+	[0] = "echo reply",
+	[3] = "destination unreachable",
+	[4] = "source quench",
+	[5] = "redirect",
+	[8] = "echo request",
+	[9] = "router advertisement",
+	[10] = "router selection",
+	[11] = "time exceeded",
+	[12] = "parameter problem",
+	[13] = "timestamp",
+	[14] = "timestamp reply",
+	[15] = "information request",
+	[16] = "information reply",
+	[17] = "address mask request",
+	[18] = "address mask reply",
+	[30] = "traceroute",
+};
+
+static void print_mac_address(const uint8_t *mac)
 {
 	int ind;
 
@@ -17,12 +33,12 @@ static void print_mac_address(unsigned char *mac)
 	printf("%.2x", mac[5]);
 }
 
-static void print_ip_address(unsigned char *addr)
+static void print_ip_address(const uint8_t *addr)
 {
 	printf("%u.%u.%u.%u", addr[0], addr[1], addr[2], addr[3]);
 }
 
-void print_eth(eth_hdr *eth)
+void print_eth(const eth_hdr *eth)
 {
 	printf("ethernet | ");
 	print_mac_address(eth->src);
@@ -31,7 +47,7 @@ void print_eth(eth_hdr *eth)
 	printf(" %d\n", ntohs(eth->protocol));
 }
 
-void print_arp(arp_hdr *arph)
+void print_arp(const arp_hdr *arph)
 {
 	printf("arp      | ");
 	print_mac_address(arph->src_mac);
@@ -50,7 +66,7 @@ void print_arp(arp_hdr *arph)
 		printf(" %d\n", ntohs(arph->oper));
 }
 
-void print_ip(ip_hdr *iph)
+void print_ip(const ip_hdr *iph)
 {
 	printf("ip       | ");
 	print_ip_address(iph->src);
@@ -64,72 +80,40 @@ void print_ip(ip_hdr *iph)
 	printf("len:%d\n", ntohs(iph->length));
 }
 
-void print_icmp(icmp_hdr *icmph)
+void print_icmp(const icmp_hdr *icmph)
 {
+	const char *name = NULL;
+
+	if (icmph->type < sizeof(icmp_type_names) / sizeof(*icmp_type_names)) {
+		name = icmp_type_names[icmph->type];
+	}
+
 	printf("icmp     | ");
-	printf("type:%d (", icmph->type);
-	if (icmph->type == 0)
-		printf("echo reply");
-	if (icmph->type == 3)
-		printf("destination unreachable");
-	if (icmph->type == 4)
-		printf("source quench");
-	if (icmph->type == 5)
-		printf("redirect");
-	if (icmph->type == 8)
-		printf("echo request");
-	if (icmph->type == 9)
-		printf("router advertisement");
-	if (icmph->type == 10)
-		printf("router selection");
-	if (icmph->type == 11)
-		printf("time exceeded");
-	if (icmph->type == 12)
-		printf("parameter problem");
-	if (icmph->type == 13)
-		printf("timestamp");
-	if (icmph->type == 14)
-		printf("timestamp reply");
-	if (icmph->type == 15)
-		printf("information request");
-	if (icmph->type == 16)
-		printf("information reply");
-	if (icmph->type == 17)
-		printf("address mask request");
-	if (icmph->type == 18)
-		printf("address mask reply");
-	if (icmph->type == 30)
-		printf("traceroute");
-	printf(") ");
+	printf("type:%d (%s) ", icmph->type, name ? name : "");
 	printf("code:%d ", icmph->code);
 	printf("id:%d ", ntohs(icmph->id));
 	printf("seq:%d ", ntohs(icmph->seq));
 	printf("check:%x\n", ntohs(icmph->check));
 }
 
-void print_tcp(tcp_hdr *tcph)
+void print_tcp(const tcp_hdr *tcph)
 {
+	int ind;
+
 	printf("tcp      | ");
 	printf("%d --> %d ", ntohs(tcph->src), ntohs(tcph->dst));
 	printf("seq:%u ", ntohl(tcph->seq));
 	printf("ack:%u ", ntohl(tcph->ack));
 	printf("flag:");
-	if ((tcph->flag | 1) == tcph->flag)
-		printf("fin,");
-	if ((tcph->flag | 2) == tcph->flag)
-		printf("syn,");
-	if ((tcph->flag | 4) == tcph->flag)
-		printf("rst,");
-	if ((tcph->flag | 8) == tcph->flag)
-		printf("psh,");
-	if ((tcph->flag | 16) == tcph->flag)
-		printf("ack,");
-	if ((tcph->flag | 32) == tcph->flag)
-		printf("urg,");
+	for (ind = 0; ind < TCP_FLAG_COUNT; ind += 1) {
+		if (tcph->flag & (1 << ind)) {
+			printf("%s,", tcp_flag_names[ind]);
+		}
+	}
 	printf(" check:%x\n", ntohs(tcph->check));
 }
 
-void print_udp(udp_hdr *udph)
+void print_udp(const udp_hdr *udph)
 {
 	printf("udp      | ");
 	printf("%d --> %d ", ntohs(udph->src), ntohs(udph->dst));

@@ -1,200 +1,37 @@
-#include <stdio.h>
-#include <limits.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#include <time.h>
-#include <sys/socket.h>
-#include <sys/types.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
-#include "network.h"
-#include "fileio.h"
-#include "output.h"
-#include "type.h"
-#include "ip.h"
-#include "udp.h"
-#include "usage.h"
-#include "helpers.h"
+#include "checksum.h"
+#include "inject.h"
+#include "payload.h"
+#include "print.h"
+#include "socket.h"
 
-static struct in_addr src_addr, dst_addr;
-static int dst_set = 0;
-static unsigned char ttl = DEFAULT_TTL, service = 0;
-static unsigned short src_port, dst_port;
-static int count = 1, verbose = 0;
-static char *file_name = NULL, *iface = NULL;
-
-/* the payload must already follow the header */
-static unsigned short udp_check(ip_hdr *iph, udp_hdr *udph, size_t payload_size)
+void inject_udp(const struct options *opts)
 {
-	psd_hdr psh;
-	char *psd;
-	size_t size = sizeof(udp_hdr) + payload_size;
-	unsigned short check;
+	static struct {
+		ip_hdr ip;
+		udp_hdr udp;
+		char payload[MAX_PACKET - sizeof(ip_hdr) - sizeof(udp_hdr)];
+	} packet;
+	size_t len = sizeof(udp_hdr);
 
-	memcpy(psh.src, iph->src, 4);
-	memcpy(psh.dst, iph->dst, 4);
+	len += load_payload(opts->payload_file, packet.payload,
+			    sizeof(packet.payload));
+	build_ip(&packet.ip, opts, IPPROTO_UDP, len);
 
-	psh.placeholder = 0;
-	psh.protocol = IPPROTO_UDP;
-	psh.length = htons(size);
-
-	if ((psd = malloc(sizeof(psd_hdr) + size)) == NULL) {
-		err_exit("out of memory");
-	}
-
-	memcpy(psd, &psh, sizeof(psd_hdr));
-	memcpy(psd + sizeof(psd_hdr), udph, size);
-
-	check = checksum((unsigned short *)psd, sizeof(psd_hdr) + size);
-	free(psd);
-
-	return check;
-}
-
-void build_udp(char *buffer, char *payload, size_t payload_size,
-	       unsigned short src, unsigned short dst)
-{
-	ip_hdr *iph = (ip_hdr *)buffer;
-	udp_hdr *udph = (udp_hdr *)(buffer + sizeof(ip_hdr));
-	char *ptr = (buffer + sizeof(ip_hdr) + sizeof(udp_hdr));
-
-	if (payload_size > 0) {
-		memcpy(ptr, payload, payload_size);
-	}
-	udph->src = (src) ? htons(src) : htons(rand_port());
-	udph->dst = (dst) ? htons(dst) : htons(rand_port());
-	udph->length = htons(sizeof(udp_hdr) + payload_size);
-	udph->check = 0;
-	udph->check = udp_check(iph, udph, payload_size);
-	if (udph->check == 0) {
+	packet.udp.src = htons(opts->src_port);
+	packet.udp.dst = htons(opts->dst_port);
+	packet.udp.length = htons(len);
+	packet.udp.check = 0;
+	packet.udp.check = transport_checksum(&packet.ip, &packet.udp, len);
+	if (packet.udp.check == 0) {
 		/* 0 means that there is no checksum */
-		udph->check = 0xffff;
-	}
-}
-
-static void validate_udp()
-{
-	if (!dst_set) {
-		err_exit("destination address not specified.");
-	}
-}
-
-static void usage(int status)
-{
-	general_usage();
-	ip_usage();
-	udp_usage();
-	fprintf(stderr, "\n");
-
-	exit(status);
-}
-
-static void parser(int argc, char *argv[])
-{
-	int opt;
-
-	if (argc < 3) {
-		usage(EXIT_FAILURE);
+		packet.udp.check = 0xffff;
 	}
 
-	while ((opt = getopt(argc, argv, "i:c:vhS:D:T:o:s:d:a:")) != -1) {
-		switch (opt) {
-		case 'i':
-			iface = optarg;
-			break;
-		case 'c':
-			count = parse_number(optarg, "count", 1, INT_MAX);
-			break;
-		case 'v':
-			verbose = 1;
-			break;
-		case 'h':
-			usage(EXIT_SUCCESS);
-			break;
-		case 'S':
-			src_addr = parse_ip_address(optarg);
-			break;
-		case 'D':
-			dst_addr = parse_ip_address(optarg);
-			dst_set = 1;
-			break;
-		case 'T':
-			ttl = parse_number(optarg, "ttl", 0, 255);
-			break;
-		case 'o':
-			service = parse_number(optarg, "type of service", 0, 255);
-			break;
-		case 's':
-			src_port = parse_number(optarg, "source port", 0, 65535);
-			break;
-		case 'd':
-			dst_port = parse_number(optarg, "destination port", 0,
-						65535);
-			break;
-		case 'a':
-			file_name = optarg;
-			break;
-		case '?':
-			exit(EXIT_FAILURE);
-		}
+	send_ip(opts, &packet.ip);
+
+	if (opts->verbose) {
+		print_ip(&packet.ip);
+		print_udp(&packet.udp);
 	}
-
-	check_extra_args(argc, argv, optind);
-}
-
-void inject_udp(int argc, char *argv[])
-{
-	char buffer[BUFF_SIZE], *payload = NULL;
-	struct sockaddr_in sock_dst;
-	int sockfd;
-	size_t payload_size = 0;
-
-	parser(argc, argv);
-
-	srand(time(NULL));
-	memset(buffer, 0, BUFF_SIZE);
-	memset(&sock_dst, 0, sizeof(struct sockaddr_in));
-
-	validate_udp();
-	sockfd = init_socket();
-
-	if (iface) {
-		bind_iface(sockfd, iface);
-	}
-
-	sock_dst.sin_family = AF_INET;
-	sock_dst.sin_addr = dst_addr;
-
-	if (src_addr.s_addr == 0) {
-		src_addr = get_source_address(iface, dst_addr);
-	}
-
-	if (file_name) {
-		payload = read_file(file_name,
-				    BUFF_SIZE - sizeof(ip_hdr) - sizeof(udp_hdr),
-				    &payload_size);
-		if (payload == NULL) {
-			exit(EXIT_FAILURE);
-		}
-	}
-
-	build_ip(buffer, payload_size, src_addr, dst_addr, ttl, service,
-		 IPPROTO_UDP);
-	build_udp(buffer, payload, payload_size, src_port, dst_port);
-
-	ip_hdr *iph = (ip_hdr *)buffer;
-	send_raw(sockfd, buffer, ntohs(iph->length), &sock_dst, count);
-
-	if (verbose) {
-		ip_hdr *iph = (ip_hdr *)buffer;
-		udp_hdr *udph = (udp_hdr *)(buffer + sizeof(ip_hdr));
-		print_ip(iph);
-		print_udp(udph);
-	}
-
-	free(payload);
-
-	close_sock(sockfd);
-	exit(EXIT_SUCCESS);
 }

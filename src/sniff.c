@@ -1,32 +1,37 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <errno.h>
-#include <sys/types.h>
-#include <sys/socket.h>
 #include <arpa/inet.h>
-#include <netinet/in.h>
-#include <net/ethernet.h>
 #include <linux/if_arp.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
-#include "network.h"
-#include "type.h"
+#include <sys/socket.h>
+#include "error.h"
+#include "headers.h"
+#include "options.h"
+#include "print.h"
 #include "sniff.h"
-#include "output.h"
+#include "socket.h"
 #include "usage.h"
-#include "helpers.h"
 
-static int flag = 0;
+/* Protocols to print */
+#define ETH_FLAG  1
+#define ARP_FLAG  2
+#define ICMP_FLAG 4
+#define IP_FLAG   8
+#define TCP_FLAG  16
+#define UDP_FLAG  32
+#define ALL       63
 
 /* the first fragment, or the only one, holds the transport header */
-static void output_transport(unsigned char protocol, char *data, size_t len,
-			     int fl)
+static void output_transport(uint8_t protocol, char *data, size_t len,
+			     int flags)
 {
 	switch (protocol) {
 	case IPPROTO_ICMP:
-		if ((fl & ICMP_FLAG) == 0) {
+		if ((flags & ICMP_FLAG) == 0) {
 			break;
 		}
 		if (len < sizeof(icmp_hdr)) {
@@ -36,7 +41,7 @@ static void output_transport(unsigned char protocol, char *data, size_t len,
 		}
 		break;
 	case IPPROTO_TCP:
-		if ((fl & TCP_FLAG) == 0) {
+		if ((flags & TCP_FLAG) == 0) {
 			break;
 		}
 		if (len < sizeof(tcp_hdr)) {
@@ -46,7 +51,7 @@ static void output_transport(unsigned char protocol, char *data, size_t len,
 		}
 		break;
 	case IPPROTO_UDP:
-		if ((fl & UDP_FLAG) == 0) {
+		if ((flags & UDP_FLAG) == 0) {
 			break;
 		}
 		if (len < sizeof(udp_hdr)) {
@@ -58,19 +63,19 @@ static void output_transport(unsigned char protocol, char *data, size_t len,
 	}
 }
 
-static void output_ip(char *data, size_t len, int fl)
+static void output_ip(char *data, size_t len, int flags)
 {
 	ip_hdr *iph = (ip_hdr *)data;
 	size_t header_len, total_len;
 
 	if (len < sizeof(ip_hdr)) {
-		if (fl & IP_FLAG) {
+		if (flags & IP_FLAG) {
 			print_truncated("ip");
 		}
 		return;
 	}
 
-	if (fl & IP_FLAG) {
+	if (flags & IP_FLAG) {
 		print_ip(iph);
 	}
 
@@ -87,115 +92,103 @@ static void output_ip(char *data, size_t len, int fl)
 		return;
 	}
 
-	output_transport(iph->protocol, data + header_len, len - header_len, fl);
+	output_transport(iph->protocol, data + header_len, len - header_len, flags);
 }
 
-static void output_packet(char *buffer, size_t len, int fl)
+static void output_packet(char *buffer, size_t len, int flags)
 {
 	eth_hdr *eth = (eth_hdr *)buffer;
 	char *data = buffer + sizeof(eth_hdr);
 
 	if (len < sizeof(eth_hdr)) {
-		if (fl & ETH_FLAG) {
+		if (flags & ETH_FLAG) {
 			print_truncated("ethernet");
 		}
 		return;
 	}
 	len -= sizeof(eth_hdr);
 
-	if (fl & ETH_FLAG) {
+	if (flags & ETH_FLAG) {
 		print_eth(eth);
 	}
 
-	if (eth->protocol == htons(ETH_P_ARP) && (fl & ARP_FLAG)) {
+	if (eth->protocol == htons(ETH_P_ARP) && (flags & ARP_FLAG)) {
 		if (len < sizeof(arp_hdr)) {
 			print_truncated("arp");
 		} else {
 			print_arp((arp_hdr *)data);
 		}
 	} else if (eth->protocol == htons(ETH_P_IP)) {
-		output_ip(data, len, fl);
+		output_ip(data, len, flags);
 	}
 }
 
-static void usage(int status)
+static int parse_flags(int argc, char *argv[])
 {
-	fprintf(stderr, "\n general options :\n\n\t-h : this help message\n");
-	sniff_usage();
-	fprintf(stderr, "\n");
-
-	exit(status);
-}
-
-static void parser(int argc, char *argv[])
-{
-	int opt;
+	int opt, flags = 0;
 
 	while ((opt = getopt(argc, argv, "eaictuh")) != -1) {
 		switch (opt) {
 		case 'e':
-			flag |= ETH_FLAG;
+			flags |= ETH_FLAG;
 			break;
 		case 'a':
-			flag |= ARP_FLAG;
+			flags |= ARP_FLAG;
 			break;
 		case 'i':
-			flag |= IP_FLAG;
+			flags |= IP_FLAG;
 			break;
 		case 'c':
-			flag |= ICMP_FLAG;
+			flags |= ICMP_FLAG;
 			break;
 		case 't':
-			flag |= TCP_FLAG;
+			flags |= TCP_FLAG;
 			break;
 		case 'u':
-			flag |= UDP_FLAG;
+			flags |= UDP_FLAG;
 			break;
 		case 'h':
-			usage(EXIT_SUCCESS);
-			break;
-		case '?':
+			sniff_usage();
+			exit(EXIT_SUCCESS);
+		default:
 			exit(EXIT_FAILURE);
 		}
 	}
 
-	check_extra_args(argc, argv, optind);
+	check_extra_args(argc, argv);
 
-	if (flag == 0) {
-		flag |= ALL;
-	}
+	return flags ? flags : ALL;
 }
 
 void sniff_network(int argc, char *argv[])
 {
 	struct sockaddr_ll addr;
 	socklen_t addrlen;
-	int sockfd, total;
-	char buffer[BUFF_SIZE];
-
-	parser(argc, argv);
-	sockfd = init_packet_socket();
+	int flags = parse_flags(argc, argv);
+	int sockfd = open_packet_socket(ETH_P_ALL);
+	ssize_t total;
+	static char buffer[MAX_PACKET];
 
 	/* do not lose lines in a pipe when interrupted */
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	while (1) {
 		addrlen = sizeof(addr);
-		total = recvfrom(sockfd, buffer, BUFF_SIZE, 0,
+		total = recvfrom(sockfd, buffer, sizeof(buffer), 0,
 				 (struct sockaddr *)&addr, &addrlen);
-		if (total < 0) {
+		if (total == -1) {
 			err_exit("cannot receive: %s", strerror(errno));
 		}
 
 		switch (addr.sll_hatype) {
 		case ARPHRD_ETHER:
 		case ARPHRD_LOOPBACK:
-			output_packet(buffer, total, flag);
+			output_packet(buffer, total, flags);
 			break;
 		case ARPHRD_NONE:
 			/* VPN interfaces have no link layer header */
 			if (addr.sll_protocol == htons(ETH_P_IP)) {
-				output_ip(buffer, total, flag);
+				output_ip(buffer, total, flags);
 			}
 			break;
 		}

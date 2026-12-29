@@ -1,8 +1,9 @@
 #include <stdio.h>
+#include "usage.h"
 
-void main_usage()
+void main_usage(void)
 {
-	fprintf(stderr ,"\n usage : ./inject [protocol/mode] [options]\n\n protocols :\n\
+	fprintf(stderr, "\n usage : ./inject [protocol/mode] [options]\n\n protocols :\n\
 \teth : eth packets\n\
 \tarp : arp packets\n\
 \tip : ip packets\n\
@@ -12,11 +13,11 @@ void main_usage()
  modes : \n\
 \tsniff : sniff network\n\n\
  options :\n\
-\t-g : list avaliable interfaces\n\
+\t-g : list available interfaces\n\
 \t-h : this help message\n\n");
 }
 
-void general_usage()
+static void general_options(void)
 {
 	fprintf(stderr, "\n general options :\n\n\
 \t-i [interface] : network interface\n\
@@ -25,7 +26,7 @@ void general_usage()
 \t-h : this help message\n");
 }
 
-void sniff_usage()
+static void sniff_options(void)
 {
 	fprintf(stderr, "\n sniff options :\n\n\
 \t-e : ethernet\n\
@@ -36,7 +37,7 @@ void sniff_usage()
 \t-u : udp\n");
 }
 
-void eth_usage()
+static void eth_options(void)
 {
 	fprintf(stderr, "\n ETH options :\n\n\
 \t-M [mac address] : source mac address\n\
@@ -45,7 +46,7 @@ void eth_usage()
 \t-a [file name] : payload file\n");
 }
 
-void arp_usage()
+static void arp_options(void)
 {
 	fprintf(stderr, "\n ARP options :\n\n\
 \t-M [mac address] : source mac address\n\
@@ -55,7 +56,7 @@ void arp_usage()
 \t-r [operation] : ARP operation (1: request, 2: reply, default 1)\n");
 }
 
-void ip_usage()
+static void ip_options(void)
 {
 	fprintf(stderr, "\n IP options :\n\n\
 \t-S [address] : source address\n\
@@ -64,14 +65,14 @@ void ip_usage()
 \t-o [service] : type of service\n");
 }
 
-void icmp_usage()
+static void icmp_options(void)
 {
 	fprintf(stderr, "\n ICMP options :\n\n\
 \t-t [type] : icmp type\n\
 \t-C [code] : icmp code\n");
 }
 
-void tcp_usage()
+static void tcp_options(void)
 {
 	fprintf(stderr, "\n TCP options :\n\n\
 \t-s [port] : source port\n\
@@ -80,10 +81,62 @@ void tcp_usage()
 \t-a [file] : payload file\n");
 }
 
-void udp_usage()
+static void udp_options(void)
 {
 	fprintf(stderr, "\n UDP options :\n\n\
 \t-s [port] : source port\n\
 \t-d [port] : destination port\n\
 \t-a [file] : payload file\n");
+}
+
+void sniff_usage(void)
+{
+	fprintf(stderr, "\n general options :\n\n\t-h : this help message\n");
+	sniff_options();
+	fprintf(stderr, "\n");
+}
+
+void eth_usage(void)
+{
+	general_options();
+	eth_options();
+	fprintf(stderr, "\n");
+}
+
+void arp_usage(void)
+{
+	general_options();
+	arp_options();
+	fprintf(stderr, "\n");
+}
+
+void ip_usage(void)
+{
+	general_options();
+	ip_options();
+	fprintf(stderr, "\n");
+}
+
+void icmp_usage(void)
+{
+	general_options();
+	ip_options();
+	icmp_options();
+	fprintf(stderr, "\n");
+}
+
+void tcp_usage(void)
+{
+	general_options();
+	ip_options();
+	tcp_options();
+	fprintf(stderr, "\n");
+}
+
+void udp_usage(void)
+{
+	general_options();
+	ip_options();
+	udp_options();
+	fprintf(stderr, "\n");
 }
