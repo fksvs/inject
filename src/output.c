@@ -28,7 +28,7 @@ void print_eth(eth_hdr *eth)
 	print_mac_address(eth->src);
 	printf(" --> ");
 	print_mac_address(eth->dst);
-	printf(" %d\n", eth->protocol);
+	printf(" %d\n", ntohs(eth->protocol));
 }
 
 void print_arp(arp_hdr *arph)
@@ -47,7 +47,7 @@ void print_arp(arp_hdr *arph)
 	else if (arph->oper == htons(2))
 		printf(" reply\n");
 	else
-		printf(" %d\n", arph->oper);
+		printf(" %d\n", ntohs(arph->oper));
 }
 
 void print_ip(ip_hdr *iph)
@@ -59,9 +59,9 @@ void print_ip(ip_hdr *iph)
 	printf(" proto:%d ", iph->protocol);
 	printf("tos:%d ", iph->service);
 	printf("ttl:%d ", iph->ttl);
-	printf("id:%d ", iph->ident);
-	printf("check:%x ", iph->check);
-	printf("len:%d\n", iph->length);
+	printf("id:%d ", ntohs(iph->ident));
+	printf("check:%x ", ntohs(iph->check));
+	printf("len:%d\n", ntohs(iph->length));
 }
 
 void print_icmp(icmp_hdr *icmph)
@@ -102,17 +102,17 @@ void print_icmp(icmp_hdr *icmph)
 		printf("traceroute");
 	printf(") ");
 	printf("code:%d ", icmph->code);
-	printf("id:%d ", icmph->id);
-	printf("seq:%d ", icmph->seq);
-	printf("check:%x\n", icmph->check);
+	printf("id:%d ", ntohs(icmph->id));
+	printf("seq:%d ", ntohs(icmph->seq));
+	printf("check:%x\n", ntohs(icmph->check));
 }
 
 void print_tcp(tcp_hdr *tcph)
 {
 	printf("tcp      | ");
-	printf("%d --> %d ", htons(tcph->src), htons(tcph->dst));
-	printf("seq:%d ", tcph->seq);
-	printf("ack:%d ", tcph->ack);
+	printf("%d --> %d ", ntohs(tcph->src), ntohs(tcph->dst));
+	printf("seq:%u ", ntohl(tcph->seq));
+	printf("ack:%u ", ntohl(tcph->ack));
 	printf("flag:");
 	if ((tcph->flag | 1) == tcph->flag)
 		printf("fin,");
@@ -126,12 +126,17 @@ void print_tcp(tcp_hdr *tcph)
 		printf("ack,");
 	if ((tcph->flag | 32) == tcph->flag)
 		printf("urg,");
-	printf(" check:%x\n", tcph->check);
+	printf(" check:%x\n", ntohs(tcph->check));
 }
 
 void print_udp(udp_hdr *udph)
 {
 	printf("udp      | ");
-	printf("%d --> %d ", htons(udph->src), htons(udph->dst));
-	printf("check:%x\n", udph->check);
+	printf("%d --> %d ", ntohs(udph->src), ntohs(udph->dst));
+	printf("check:%x\n", ntohs(udph->check));
+}
+
+void print_truncated(const char *protocol)
+{
+	printf("%-8s | truncated\n", protocol);
 }

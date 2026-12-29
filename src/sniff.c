@@ -18,53 +18,101 @@
 
 static int flag = 0;
 
-static void output_packet(char *buffer, int fl)
+/* the first fragment, or the only one, holds the transport header */
+static void output_transport(unsigned char protocol, char *data, size_t len,
+			     int fl)
+{
+	switch (protocol) {
+	case IPPROTO_ICMP:
+		if ((fl & ICMP_FLAG) == 0) {
+			break;
+		}
+		if (len < sizeof(icmp_hdr)) {
+			print_truncated("icmp");
+		} else {
+			print_icmp((icmp_hdr *)data);
+		}
+		break;
+	case IPPROTO_TCP:
+		if ((fl & TCP_FLAG) == 0) {
+			break;
+		}
+		if (len < sizeof(tcp_hdr)) {
+			print_truncated("tcp");
+		} else {
+			print_tcp((tcp_hdr *)data);
+		}
+		break;
+	case IPPROTO_UDP:
+		if ((fl & UDP_FLAG) == 0) {
+			break;
+		}
+		if (len < sizeof(udp_hdr)) {
+			print_truncated("udp");
+		} else {
+			print_udp((udp_hdr *)data);
+		}
+		break;
+	}
+}
+
+static void output_ip(char *data, size_t len, int fl)
+{
+	ip_hdr *iph = (ip_hdr *)data;
+	size_t header_len, total_len;
+
+	if (len < sizeof(ip_hdr)) {
+		if (fl & IP_FLAG) {
+			print_truncated("ip");
+		}
+		return;
+	}
+
+	if (fl & IP_FLAG) {
+		print_ip(iph);
+	}
+
+	header_len = (iph->ver_ihl & 0x0f) * 4;
+	total_len = ntohs(iph->length);
+
+	/* short frames are padded, do not read the padding as a header */
+	if (total_len >= header_len && total_len < len) {
+		len = total_len;
+	}
+
+	if (header_len < sizeof(ip_hdr) || header_len > len ||
+	    (ntohs(iph->frag) & 0x1fff) != 0) {
+		return;
+	}
+
+	output_transport(iph->protocol, data + header_len, len - header_len, fl);
+}
+
+static void output_packet(char *buffer, size_t len, int fl)
 {
 	eth_hdr *eth = (eth_hdr *)buffer;
-	unsigned short protocol = eth->protocol;
+	char *data = buffer + sizeof(eth_hdr);
 
-	if ((fl & ETH_FLAG) == ETH_FLAG) {
+	if (len < sizeof(eth_hdr)) {
+		if (fl & ETH_FLAG) {
+			print_truncated("ethernet");
+		}
+		return;
+	}
+	len -= sizeof(eth_hdr);
+
+	if (fl & ETH_FLAG) {
 		print_eth(eth);
 	}
 
-	if ((protocol == htons(ETH_P_ARP)) && ((fl & ARP_FLAG) == ARP_FLAG)) {
-		arp_hdr *arph = (arp_hdr *)(buffer + sizeof(eth_hdr));
-		print_arp(arph);
-	}
-
-	if (protocol == htons(ETH_P_IP)) {
-		ip_hdr *iph = (ip_hdr *)(buffer + sizeof(eth_hdr));
-
-		if ((fl & IP_FLAG) == IP_FLAG) {
-			print_ip(iph);
+	if (eth->protocol == htons(ETH_P_ARP) && (fl & ARP_FLAG)) {
+		if (len < sizeof(arp_hdr)) {
+			print_truncated("arp");
+		} else {
+			print_arp((arp_hdr *)data);
 		}
-
-		switch (iph->protocol) {
-		case IPPROTO_ICMP:
-			if ((fl & ICMP_FLAG) == ICMP_FLAG) {
-				icmp_hdr *icmph =
-					(icmp_hdr *)(buffer + sizeof(eth_hdr) +
-						     sizeof(ip_hdr));
-				print_icmp(icmph);
-			}
-			break;
-		case IPPROTO_TCP:
-			if ((fl & TCP_FLAG) == TCP_FLAG) {
-				tcp_hdr *tcph =
-					(tcp_hdr *)(buffer + sizeof(eth_hdr) +
-						    sizeof(ip_hdr));
-				print_tcp(tcph);
-			}
-			break;
-		case IPPROTO_UDP:
-			if ((fl & UDP_FLAG) == UDP_FLAG) {
-				udp_hdr *udph =
-					(udp_hdr *)(buffer + sizeof(eth_hdr) +
-						    sizeof(ip_hdr));
-				print_udp(udph);
-			}
-			break;
-		}
+	} else if (eth->protocol == htons(ETH_P_IP)) {
+		output_ip(data, len, fl);
 	}
 }
 
@@ -124,13 +172,15 @@ void sniff_network(int argc, char *argv[])
 	parser(argc, argv);
 	sockfd = init_packet_socket();
 
+	/* do not lose lines in a pipe when interrupted */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+
 	while (1) {
-		memset(buffer, 0, BUFF_SIZE);
 		total = recvfrom(sockfd, buffer, BUFF_SIZE, 0, NULL, NULL);
-		if (total < 0 || total == 0) {
+		if (total < 0) {
 			err_exit("cannot receive: %s", strerror(errno));
 		}
 
-		output_packet(buffer, flag);
+		output_packet(buffer, total, flag);
 	}
 }
