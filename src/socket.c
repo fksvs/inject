@@ -1,3 +1,5 @@
+#define _GNU_SOURCE
+
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -7,6 +9,9 @@
 #include "error.h"
 #include "interface.h"
 #include "socket.h"
+
+/* Packets sent with one system call */
+#define BATCH_SIZE 64
 
 static int open_raw_socket(int domain, int protocol)
 {
@@ -25,20 +30,35 @@ int open_packet_socket(int protocol)
 	return open_raw_socket(AF_PACKET, htons(protocol));
 }
 
-static void send_copies(int sockfd, const void *data, size_t len,
-			const void *addr, socklen_t addrlen, int count)
+static void send_copies(int sockfd, void *data, size_t len, void *addr,
+			socklen_t addrlen, int count)
 {
-	int ind;
+	struct mmsghdr messages[BATCH_SIZE];
+	struct iovec iov = { data, len };
+	int ind, ret, sent = 0;
 
-	for (ind = 0; ind < count; ind += 1) {
-		if (sendto(sockfd, data, len, 0, addr, addrlen) == -1) {
-			err_exit("sent %d of %d packets: %s", ind, count,
+	/* every message of the batch is the same packet */
+	memset(messages, 0, sizeof(messages));
+	for (ind = 0; ind < BATCH_SIZE; ind += 1) {
+		messages[ind].msg_hdr.msg_name = addr;
+		messages[ind].msg_hdr.msg_namelen = addrlen;
+		messages[ind].msg_hdr.msg_iov = &iov;
+		messages[ind].msg_hdr.msg_iovlen = 1;
+	}
+
+	while (sent < count) {
+		ret = sendmmsg(sockfd, messages,
+			       (count - sent < BATCH_SIZE) ? count - sent :
+							     BATCH_SIZE, 0);
+		if (ret == -1) {
+			err_exit("sent %d of %d packets: %s", sent, count,
 				 strerror(errno));
 		}
+		sent += ret;
 	}
 }
 
-void send_frame(const struct options *opts, const void *frame, size_t len)
+void send_frame(const struct options *opts, void *frame, size_t len)
 {
 	struct sockaddr_ll addr;
 	int sockfd = open_packet_socket(0);
@@ -51,7 +71,7 @@ void send_frame(const struct options *opts, const void *frame, size_t len)
 	close(sockfd);
 }
 
-void send_ip(const struct options *opts, const ip_hdr *packet)
+void send_ip(const struct options *opts, ip_hdr *packet)
 {
 	struct sockaddr_in addr;
 	int enable = 1;
