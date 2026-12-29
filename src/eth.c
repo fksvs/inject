@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -44,7 +45,6 @@ static int fill_payload(char *file_name)
 	char *payload;
 
 	if ((payload = read_file(file_name)) == NULL) {
-		err_msg("eth.c", "fill_payload", __LINE__, errno);
 		return -1;
 	}
 	payload_size = strlen(payload);
@@ -80,24 +80,21 @@ static void validate_eth_packet()
 	}
 }
 
-static void usage()
+static void usage(int status)
 {
 	general_usage();
 	eth_usage();
 	fprintf(stderr, "\n");
 
-	exit(EXIT_FAILURE);
+	exit(status);
 }
 
 static void parse_eth(int argc, char *argv[])
 {
 	int opt;
-	unsigned short protocol;
-	char *file_name;
-	unsigned char src_mac[6], dst_mac[6];
 
 	if (argc < 3) {
-		usage();
+		usage(EXIT_FAILURE);
 	}
 
 	while ((opt = getopt(argc, argv, "i:c:vhM:K:p:a:")) != -1) {
@@ -106,34 +103,35 @@ static void parse_eth(int argc, char *argv[])
 			iface = optarg;
 			break;
 		case 'c':
-			count = atoi(optarg);
+			count = parse_number(optarg, "count", 1, INT_MAX);
 			break;
 		case 'v':
 			verbose = 1;
 			break;
 		case 'h':
-			usage();
+			usage(EXIT_SUCCESS);
 			break;
 		case 'M':
-			read_mac_address(optarg, src_mac);
-			memcpy(eth.src, src_mac, ETHER_ADDR_LEN);
+			parse_mac_address(optarg, eth.src);
 			break;
 		case 'K':
-			read_mac_address(optarg, dst_mac);
-			memcpy(eth.dst, dst_mac, ETHER_ADDR_LEN);
+			parse_mac_address(optarg, eth.dst);
 			break;
 		case 'p':
-			protocol = atoi(optarg);
-			eth.protocol = htons(protocol);
+			eth.protocol = htons(parse_number(optarg, "protocol",
+							  0, 65535));
 			break;
 		case 'a':
-			file_name = optarg;
-			fill_payload(file_name);
+			if (fill_payload(optarg) == -1) {
+				exit(EXIT_FAILURE);
+			}
 			break;
 		case '?':
-			break;
+			exit(EXIT_FAILURE);
 		}
 	}
+
+	check_extra_args(argc, argv, optind);
 }
 
 void inject_eth(int argc, char *argv[])
@@ -142,11 +140,8 @@ void inject_eth(int argc, char *argv[])
 	memset(&eth, 0, sizeof(eth_hdr));
 	memset(&device, 0, sizeof(struct sockaddr_ll));
 
-	if ((sockfd = init_packet_socket()) == -1) {
-		exit(EXIT_FAILURE);
-	}
-
 	parse_eth(argc, argv);
+	sockfd = init_packet_socket();
 	validate_eth_packet();
 	fill_device(&device, iface, eth.src);
 	memcpy(buffer, &eth, sizeof(eth_hdr));

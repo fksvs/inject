@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -13,13 +14,14 @@
 #include "usage.h"
 #include "helpers.h"
 
-static unsigned char *src_addr = NULL, *dst_addr = NULL;
+static struct in_addr src_addr, dst_addr;
+static int dst_set = 0;
 static unsigned char ttl, service = 0;
 static int count = 1, verbose = 0;
 static char *iface = NULL;
 
-void build_ip(char *buffer, size_t payload_size, unsigned char *src,
-	      unsigned char *dst, unsigned char ttl, unsigned char service,
+void build_ip(char *buffer, size_t payload_size, struct in_addr src,
+	      struct in_addr dst, unsigned char ttl, unsigned char service,
 	      unsigned char protocol)
 {
 	ip_hdr *iph = (ip_hdr *)buffer;
@@ -45,30 +47,28 @@ void build_ip(char *buffer, size_t payload_size, unsigned char *src,
 	iph->ttl = (ttl) ? ttl : DEFAULT_TTL;
 	iph->protocol = protocol;
 	iph->check = 0;
-	if (!src) {
-		struct in_addr addr = { get_address() };
-		inet_pton(AF_INET, (const char *)inet_ntoa(addr), &iph->src);
-	} else {
-		inet_pton(AF_INET, (const char *)src, &iph->src);
+	if (src.s_addr == 0) {
+		src.s_addr = get_address();
 	}
-	inet_pton(AF_INET, (const char *)dst, &iph->dst);
+	memcpy(iph->src, &src, 4);
+	memcpy(iph->dst, &dst, 4);
 	iph->check = checksum((unsigned short *)iph, iph->length);
 }
 
 static void validate_ip()
 {
-	if (!dst_addr) {
+	if (!dst_set) {
 		err_exit("destination address not specified.");
 	}
 }
 
-static void usage()
+static void usage(int status)
 {
 	general_usage();
 	ip_usage();
 	fprintf(stderr, "\n");
 
-	exit(EXIT_FAILURE);
+	exit(status);
 }
 
 static void parser(int argc, char *argv[])
@@ -76,7 +76,7 @@ static void parser(int argc, char *argv[])
 	int opt;
 
 	if (argc < 3) {
-		usage();
+		usage(EXIT_FAILURE);
 	}
 
 	while ((opt = getopt(argc, argv, "i:c:vhS:D:T:o:")) != -1) {
@@ -85,30 +85,33 @@ static void parser(int argc, char *argv[])
 			iface = optarg;
 			break;
 		case 'c':
-			count = atoi(optarg);
+			count = parse_number(optarg, "count", 1, INT_MAX);
 			break;
 		case 'v':
 			verbose = 1;
 			break;
 		case 'h':
-			usage();
+			usage(EXIT_SUCCESS);
 			break;
 		case 'S':
-			src_addr = (unsigned char *)optarg;
+			src_addr = parse_ip_address(optarg);
 			break;
 		case 'D':
-			dst_addr = (unsigned char *)optarg;
+			dst_addr = parse_ip_address(optarg);
+			dst_set = 1;
 			break;
 		case 'T':
-			ttl = atoi(optarg);
+			ttl = parse_number(optarg, "ttl", 0, 255);
 			break;
 		case 'o':
-			service = atoi(optarg);
+			service = parse_number(optarg, "type of service", 0, 255);
 			break;
 		case '?':
-			break;
+			exit(EXIT_FAILURE);
 		}
 	}
+
+	check_extra_args(argc, argv, optind);
 }
 
 void inject_ip(int argc, char *argv[])
@@ -122,18 +125,15 @@ void inject_ip(int argc, char *argv[])
 	memset(buffer, 0, BUFF_SIZE);
 	memset(&sock_dst, 0, sizeof(struct sockaddr_in));
 
-	if ((sockfd = init_socket()) == -1) {
-		exit(EXIT_FAILURE);
-	}
-
 	validate_ip();
+	sockfd = init_socket();
 
 	if (iface) {
 		bind_iface(sockfd, iface);
 	}
 
 	sock_dst.sin_family = AF_INET;
-	inet_pton(AF_INET, (const char *)dst_addr, &sock_dst.sin_addr.s_addr);
+	sock_dst.sin_addr = dst_addr;
 
 	build_ip(buffer, 0, src_addr, dst_addr, ttl, service, 0);
 

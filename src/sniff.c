@@ -68,13 +68,13 @@ static void output_packet(char *buffer, int fl)
 	}
 }
 
-static void usage()
+static void usage(int status)
 {
 	fprintf(stderr, "\n general options :\n\n\t-h : this help message\n");
 	sniff_usage();
 	fprintf(stderr, "\n");
 
-	exit(EXIT_FAILURE);
+	exit(status);
 }
 
 static void parser(int argc, char *argv[])
@@ -102,11 +102,14 @@ static void parser(int argc, char *argv[])
 			flag |= UDP_FLAG;
 			break;
 		case 'h':
-			usage();
-		case '?':
+			usage(EXIT_SUCCESS);
 			break;
+		case '?':
+			exit(EXIT_FAILURE);
 		}
 	}
+
+	check_extra_args(argc, argv, optind);
 
 	if (flag == 0) {
 		flag |= ALL;
@@ -125,13 +128,9 @@ void sniff_network(int argc, char *argv[])
 		memset(buffer, 0, BUFF_SIZE);
 		total = recvfrom(sockfd, buffer, BUFF_SIZE, 0, NULL, NULL);
 		if (total < 0 || total == 0) {
-			err_msg("sniff.c", "sniff_network", __LINE__, errno);
-			break;
+			err_exit("cannot receive: %s", strerror(errno));
 		}
 
 		output_packet(buffer, flag);
 	}
-
-	close_sock(sockfd);
-	exit(EXIT_SUCCESS);
 }

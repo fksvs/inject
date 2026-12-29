@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 
 #include <stdio.h>
+#include <stdarg.h>
+#include <ctype.h>
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -42,16 +44,23 @@ void err_msg(char *file_name, char *func, int line, int err)
                 strerror(err));
 }
 
-void err_exit(char *msg)
+void err_exit(const char *format, ...)
 {
-        fprintf(stderr, "[ERROR] %s\n", msg);
-        exit(EXIT_FAILURE);
+	va_list args;
+
+	fprintf(stderr, "[ERROR] ");
+	va_start(args, format);
+	vfprintf(stderr, format, args);
+	va_end(args);
+	fprintf(stderr, "\n");
+
+	exit(EXIT_FAILURE);
 }
 
 void fill_device(struct sockaddr_ll *device, char *iface, unsigned char *mac)
 {
         if ((device->sll_ifindex = if_nametoindex(iface)) == 0) {
-                err_msg("helpers.c", "fill_device", __LINE__, errno);
+		err_exit("network interface '%s': %s", iface, strerror(errno));
 	}
 
         device->sll_family = AF_PACKET;
@@ -119,10 +128,59 @@ int list_interfaces()
         return 0;
 }
 
-void read_mac_address(char *data, unsigned char *mac)
+/* argv[1] is the protocol name, getopt moves it behind the options */
+void check_extra_args(int argc, char *argv[], int optind)
 {
-        sscanf(data, "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx:", &mac[0], &mac[1],
-               &mac[2], &mac[3], &mac[4], &mac[5]);
+	if (argc - optind > 1) {
+		err_exit("unexpected argument: %s", argv[argc - 1]);
+	}
+}
+
+/* decimal, or hexadecimal with a 0x prefix */
+unsigned long parse_number(const char *text, const char *name,
+			   unsigned long min, unsigned long max)
+{
+	int base = (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) ?
+			   16 : 10;
+	unsigned long value;
+	char *end;
+
+	value = strtoul(text, &end, base);
+	if (!isdigit((unsigned char)text[0]) || *end != '\0' || value < min ||
+	    value > max) {
+		err_exit("invalid %s: '%s' (must be %lu-%lu)", name, text, min,
+			 max);
+	}
+
+	return value;
+}
+
+struct in_addr parse_ip_address(const char *text)
+{
+	struct in_addr addr;
+
+	if (inet_pton(AF_INET, text, &addr) != 1) {
+		err_exit("invalid ip address: '%s'", text);
+	}
+
+	return addr;
+}
+
+void parse_mac_address(const char *text, unsigned char *mac)
+{
+	const char *ptr = text;
+	int ind;
+
+	for (ind = 0; ind < ETHER_ADDR_LEN; ind += 1) {
+		char end = (ind == ETHER_ADDR_LEN - 1) ? '\0' : ':';
+
+		if (!isxdigit((unsigned char)ptr[0]) ||
+		    !isxdigit((unsigned char)ptr[1]) || ptr[2] != end) {
+			err_exit("invalid mac address: '%s'", text);
+		}
+		mac[ind] = (unsigned char)strtoul(ptr, NULL, 16);
+		ptr += 3;
+	}
 }
 
 unsigned int rand_addr()

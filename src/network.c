@@ -7,18 +7,28 @@
 #include <netinet/in.h>
 #include <linux/if_ether.h>
 #include <net/ethernet.h>
+#include <net/if.h>
 #include "network.h"
 #include "helpers.h"
 
+static int open_socket(int domain, int protocol)
+{
+	int sockfd = socket(domain, SOCK_RAW, protocol);
+
+	if (sockfd < 0) {
+		err_exit("cannot open raw socket: %s%s", strerror(errno),
+			 (errno == EPERM) ? " (root required)" : "");
+	}
+
+	return sockfd;
+}
+
 int init_socket()
 {
-	int sockfd, enable = 1;
+	int enable = 1, sockfd = open_socket(AF_INET, IPPROTO_RAW);
 
-	if ((sockfd = socket(AF_INET, SOCK_RAW, IPPROTO_RAW)) < 0) {
-		err_msg("network.c", "init_socket", __LINE__, errno);
-	}
 	if (setsockopt(sockfd, IPPROTO_IP, IP_HDRINCL, &enable, sizeof(int)) < 0) {
-		err_msg("network.c", "init_socket", __LINE__, errno);
+		err_exit("IP_HDRINCL: %s", strerror(errno));
 	}
 
 	return sockfd;
@@ -26,25 +36,17 @@ int init_socket()
 
 int init_packet_socket()
 {
-	int sockfd;
-
-	if ((sockfd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL))) < 0) {
-		err_msg("network.c", "init_packet_socket", __LINE__, errno);
-	}
-
-	return sockfd;
+	return open_socket(AF_PACKET, htons(ETH_P_ALL));
 }
 
-int bind_iface(int sockfd, char *iface)
+void bind_iface(int sockfd, char *iface)
 {
-	int len = strlen(iface);
-
-	if (setsockopt(sockfd, SOL_SOCKET, SO_BINDTODEVICE, iface, len) == -1) {
-		err_msg("network.c", "bind_iface", __LINE__, errno);
-		return -1;
+	/* the kernel shortens long names, if_nametoindex() rejects them */
+	if (if_nametoindex(iface) == 0 ||
+	    setsockopt(sockfd, SOL_SOCKET, SO_BINDTODEVICE, iface,
+		       strlen(iface)) == -1) {
+		err_exit("network interface '%s': %s", iface, strerror(errno));
 	}
-
-	return 0;
 }
 
 void close_sock(int sockfd)
@@ -54,29 +56,29 @@ void close_sock(int sockfd)
 	}
 }
 
-void send_raw(int sockfd, char *buffer, size_t len,
-              struct sockaddr_in *dest_addr, int count)
+static void send_all(int sockfd, char *buffer, size_t len,
+		     struct sockaddr *dest_addr, socklen_t addrlen, int count)
 {
-        socklen_t addrlen = sizeof(*dest_addr);
-        int ind;
+	int ind;
 
-        for (ind = 0; ind < count; ind += 1) {
-                if (sendto(sockfd, buffer, len, 0, (struct sockaddr *)dest_addr,
-                           addrlen) < 0) {
-                        err_msg("network.c", "send_raw", __LINE__, errno);
+	for (ind = 0; ind < count; ind += 1) {
+		if (sendto(sockfd, buffer, len, 0, dest_addr, addrlen) < 0) {
+			err_exit("sent %d of %d packets: %s", ind, count,
+				 strerror(errno));
 		}
-        }
+	}
+}
+
+void send_raw(int sockfd, char *buffer, size_t len,
+	      struct sockaddr_in *dest_addr, int count)
+{
+	send_all(sockfd, buffer, len, (struct sockaddr *)dest_addr,
+		 sizeof(*dest_addr), count);
 }
 
 void send_packet(int sockfd, char *buffer, size_t len,
-                 struct sockaddr_ll *dest_addr, int count)
+		 struct sockaddr_ll *dest_addr, int count)
 {
-        socklen_t addrlen = sizeof(*dest_addr);
-        int ind;
-
-        for (ind = 0; ind < count; ind += 1) {
-                if (sendto(sockfd, buffer, len, 0, (struct sockaddr *)dest_addr,
-                           addrlen) < 0)
-                        err_msg("network.c", "send_packet", __LINE__, errno);
-        }
+	send_all(sockfd, buffer, len, (struct sockaddr *)dest_addr,
+		 sizeof(*dest_addr), count);
 }

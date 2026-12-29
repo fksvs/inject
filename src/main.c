@@ -34,14 +34,20 @@ void parser(int argc, char *argv[])
 		inject_tcp(argc, argv);
 	else if (!strcmp(argv[1], "udp"))
 		inject_udp(argc, argv);
+	else if (argv[1][0] != '-')
+		err_exit("unknown protocol or mode: %s", argv[1]);
 
 	while ((opt = getopt(argc, argv, "gh")) != -1) {
 		switch (opt) {
 		case 'g':
-			list_interfaces();
+			if (list_interfaces() == -1) {
+				exit(EXIT_FAILURE);
+			}
 			break;
 		case 'h':
 			main_usage();
+			exit(EXIT_SUCCESS);
+		case '?':
 			exit(EXIT_FAILURE);
 		}
 	}
@@ -49,10 +55,6 @@ void parser(int argc, char *argv[])
 
 int main(int argc, char *argv[])
 {
-	if (geteuid()) {
-		err_exit("permission denied.");
-	}
-
 	parser(argc, argv);
 
 	return 0;

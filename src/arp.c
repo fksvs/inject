@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -30,28 +31,7 @@ static int sockfd;
 static char *iface;
 static int count = 1;
 static int verbose = 0;
-
-void build_arp(arp_hdr *arp, unsigned char *source_mac,
-	       unsigned char *source_ip, unsigned char *target_mac,
-	       unsigned char *target_ip, unsigned short oper)
-{
-	arp->htype = htons(1);
-	arp->ptype = htons(ETH_P_IP);
-	arp->hlen = ETHER_ADDR_LEN;
-	arp->plen = 4;
-	arp->oper = htons(oper);
-
-	memcpy(arp->src_mac, source_mac, ETHER_ADDR_LEN);
-	if (!source_ip) {
-		struct in_addr addr = { get_address() };
-		inet_pton(AF_INET, (const char *)inet_ntoa(addr), &arp->src_ip);
-	} else {
-		inet_pton(AF_INET, (const char *)source_ip, &arp->src_ip);
-	}
-
-	memcpy(arp->dst_mac, target_mac, ETHER_ADDR_LEN);
-	inet_pton(AF_INET, (const char *)target_ip, &arp->dst_ip);
-}
+static int src_set = 0, dst_set = 0;
 
 static void validate_arp_packet()
 {
@@ -62,12 +42,12 @@ static void validate_arp_packet()
 		err_exit("network interface not specified.");
 	}
 
-	if (!memcmp(&arp.src_ip, zero, 4)) {
+	if (!src_set) {
 		struct in_addr addr = { get_address() };
 		inet_pton(AF_INET, (const char *)inet_ntoa(addr), arp.src_ip);
 	}
 
-	if (!memcmp(&arp.dst_ip, zero, 4)) {
+	if (!dst_set) {
 		err_exit("destination ip address not specified.");
 	}
 
@@ -88,23 +68,22 @@ static void validate_arp_packet()
 	}
 }
 
-static void usage()
+static void usage(int status)
 {
 	general_usage();
 	arp_usage();
-	printf("\n");
+	fprintf(stderr, "\n");
 
-	exit(EXIT_FAILURE);
+	exit(status);
 }
 
 static void parse_arp(int argc, char *argv[])
 {
 	int opt;
-	unsigned short oper;
-	unsigned char src_mac[8], dst_mac[6], *src_ip, *dst_ip;
+	struct in_addr addr;
 
 	if (argc < 3) {
-		usage();
+		usage(EXIT_FAILURE);
 	}
 
 	arp.htype = htons(1);
@@ -118,38 +97,40 @@ static void parse_arp(int argc, char *argv[])
 			iface = optarg;
 			break;
 		case 'c':
-			count = atoi(optarg);
+			count = parse_number(optarg, "count", 1, INT_MAX);
 			break;
 		case 'v':
 			verbose = 1;
 			break;
 		case 'h':
-			usage();
+			usage(EXIT_SUCCESS);
 			break;
 		case 'M':
-			read_mac_address(optarg, src_mac);
-			memcpy(arp.src_mac, src_mac, ETHER_ADDR_LEN);
+			parse_mac_address(optarg, arp.src_mac);
 			break;
 		case 'K':
-			read_mac_address(optarg, dst_mac);
-			memcpy(arp.dst_mac, dst_mac, ETHER_ADDR_LEN);
+			parse_mac_address(optarg, arp.dst_mac);
 			break;
 		case 'S':
-			src_ip = (unsigned char *)optarg;
-			inet_pton(AF_INET, (const char *)src_ip, arp.src_ip);
+			addr = parse_ip_address(optarg);
+			memcpy(arp.src_ip, &addr, 4);
+			src_set = 1;
 			break;
 		case 'D':
-			dst_ip = (unsigned char *)optarg;
-			inet_pton(AF_INET, (const char *)dst_ip, arp.dst_ip);
+			addr = parse_ip_address(optarg);
+			memcpy(arp.dst_ip, &addr, 4);
+			dst_set = 1;
 			break;
 		case 'r':
-			oper = atoi(optarg);
-			arp.oper = htons(oper);
+			arp.oper = htons(parse_number(optarg, "operation", 0,
+						      65535));
 			break;
 		case '?':
-			break;
+			exit(EXIT_FAILURE);
 		}
 	}
+
+	check_extra_args(argc, argv, optind);
 }
 
 void inject_arp(int argc, char *argv[])
@@ -159,11 +140,8 @@ void inject_arp(int argc, char *argv[])
 	memset(&arp, 0, sizeof(arp_hdr));
 	memset(&device, 0, sizeof(struct sockaddr_ll));
 
-	if ((sockfd = init_packet_socket()) == -1) {
-		exit(EXIT_FAILURE);
-	}
-
 	parse_arp(argc, argv);
+	sockfd = init_packet_socket();
 	validate_arp_packet();
 	build_eth(&eth, arp.dst_mac, arp.src_mac, ETH_P_ARP);
 	fill_device(&device, iface, arp.src_mac);

@@ -76,7 +76,7 @@ void tcp_usage()
 	fprintf(stderr, "\n TCP options :\n\n\
 \t-s [port] : source port\n\
 \t-d [port] : destination port\n\
-\t-f [flag] : tcp flag (syn, ack, psh, fin, rst, urg)\n\
+\t-f [flag] : tcp flags, comma separated (syn, ack, psh, fin, rst, urg)\n\
 \t-a [file] : payload file\n");
 }
 

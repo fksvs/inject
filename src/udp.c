@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -16,7 +17,8 @@
 #include "usage.h"
 #include "helpers.h"
 
-static unsigned char *src_addr = NULL, *dst_addr = NULL;
+static struct in_addr src_addr, dst_addr;
+static int dst_set = 0;
 static unsigned char ttl, service = 0;
 static unsigned short src_port, dst_port;
 static int count = 1, verbose = 0;
@@ -75,19 +77,19 @@ void build_udp(char *buffer, char *payload, size_t payload_size,
 
 static void validate_udp()
 {
-	if (!dst_addr) {
+	if (!dst_set) {
 		err_exit("destination address not specified.");
 	}
 }
 
-static void usage()
+static void usage(int status)
 {
 	general_usage();
 	ip_usage();
 	udp_usage();
 	fprintf(stderr, "\n");
 
-	exit(EXIT_FAILURE);
+	exit(status);
 }
 
 static void parser(int argc, char *argv[])
@@ -95,7 +97,7 @@ static void parser(int argc, char *argv[])
 	int opt;
 
 	if (argc < 3) {
-		usage();
+		usage(EXIT_FAILURE);
 	}
 
 	while ((opt = getopt(argc, argv, "i:c:vhS:D:T:o:s:d:a:")) != -1) {
@@ -104,39 +106,43 @@ static void parser(int argc, char *argv[])
 			iface = optarg;
 			break;
 		case 'c':
-			count = atoi(optarg);
+			count = parse_number(optarg, "count", 1, INT_MAX);
 			break;
 		case 'v':
 			verbose = 1;
 			break;
 		case 'h':
-			usage();
+			usage(EXIT_SUCCESS);
 			break;
 		case 'S':
-			src_addr = (unsigned char *)optarg;
+			src_addr = parse_ip_address(optarg);
 			break;
 		case 'D':
-			dst_addr = (unsigned char *)optarg;
+			dst_addr = parse_ip_address(optarg);
+			dst_set = 1;
 			break;
 		case 'T':
-			ttl = atoi(optarg);
+			ttl = parse_number(optarg, "ttl", 0, 255);
 			break;
 		case 'o':
-			service = atoi(optarg);
+			service = parse_number(optarg, "type of service", 0, 255);
 			break;
 		case 's':
-			src_port = atoi(optarg);
+			src_port = parse_number(optarg, "source port", 0, 65535);
 			break;
 		case 'd':
-			dst_port = atoi(optarg);
+			dst_port = parse_number(optarg, "destination port", 0,
+						65535);
 			break;
 		case 'a':
 			file_name = optarg;
 			break;
 		case '?':
-			break;
+			exit(EXIT_FAILURE);
 		}
 	}
+
+	check_extra_args(argc, argv, optind);
 }
 
 void inject_udp(int argc, char *argv[])
@@ -152,19 +158,15 @@ void inject_udp(int argc, char *argv[])
 	memset(buffer, 0, BUFF_SIZE);
 	memset(&sock_dst, 0, sizeof(struct sockaddr_in));
 
-	if ((sockfd = init_socket()) == -1) {
-		exit(EXIT_FAILURE);
-	}
-
 	validate_udp();
+	sockfd = init_socket();
 
 	if (iface) {
 		bind_iface(sockfd, iface);
 	}
 
 	sock_dst.sin_family = AF_INET;
-	inet_pton(AF_INET, (const char *)dst_addr, &sock_dst.sin_addr.s_addr);
-	sock_dst.sin_port = dst_port;
+	sock_dst.sin_addr = dst_addr;
 
 	if (file_name) {
 		if ((payload = read_file(file_name)) == NULL) {
