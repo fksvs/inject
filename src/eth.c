@@ -26,11 +26,12 @@ static char buffer[BUFF_SIZE];
 static eth_hdr eth;
 static struct sockaddr_ll device;
 static int sockfd;
-static int payload_size = 0;
+static size_t payload_size = 0;
 
 static char *iface;
 static int count = 1;
 static int verbose = 0;
+static int src_set = 0, dst_set = 0;
 
 void build_eth(eth_hdr *eth, unsigned char *dst_mac, unsigned char *src_mac,
 	       unsigned short protocol)
@@ -44,11 +45,11 @@ static int fill_payload(char *file_name)
 {
 	char *payload;
 
-	if ((payload = read_file(file_name)) == NULL) {
+	payload = read_file(file_name, BUFF_SIZE - sizeof(eth_hdr), &payload_size);
+	if (payload == NULL) {
 		return -1;
 	}
-	payload_size = strlen(payload);
-	strncat(buffer + sizeof(eth_hdr), payload, payload_size);
+	memcpy(buffer + sizeof(eth_hdr), payload, payload_size);
 
 	free(payload);
 	return 0;
@@ -56,27 +57,16 @@ static int fill_payload(char *file_name)
 
 static void validate_eth_packet()
 {
-	char zero[BUFF_SIZE];
-	memset(zero, 0, BUFF_SIZE);
-
 	if (!iface) {
 		err_exit("network interface not specified.");
 	}
 
-	if (!memcmp(&eth.src, zero, ETHER_ADDR_LEN)) {
-		struct ifreq ifr;
-		memset(&ifr, 0, sizeof(struct ifreq));
-
-		memcpy(ifr.ifr_name, iface, strlen(iface));
-		if (ioctl(sockfd, SIOCGIFHWADDR, &ifr) == -1) {
-			err_msg("eth.c", "validate_eth_packet", __LINE__, errno);
-		}
-
-		memcpy(&eth.src, ifr.ifr_hwaddr.sa_data, ETHER_ADDR_LEN);
+	if (!src_set) {
+		get_iface_mac(sockfd, iface, eth.src);
 	}
 
-	if (!memcmp(&eth.dst, zero, ETHER_ADDR_LEN)) {
-		memset(&eth.dst, 0xff, ETHER_ADDR_LEN);
+	if (!dst_set) {
+		memset(eth.dst, 0xff, ETHER_ADDR_LEN);
 	}
 }
 
@@ -113,9 +103,11 @@ static void parse_eth(int argc, char *argv[])
 			break;
 		case 'M':
 			parse_mac_address(optarg, eth.src);
+			src_set = 1;
 			break;
 		case 'K':
 			parse_mac_address(optarg, eth.dst);
+			dst_set = 1;
 			break;
 		case 'p':
 			eth.protocol = htons(parse_number(optarg, "protocol",
@@ -146,7 +138,7 @@ void inject_eth(int argc, char *argv[])
 	fill_device(&device, iface, eth.src);
 	memcpy(buffer, &eth, sizeof(eth_hdr));
 
-	int len = sizeof(eth_hdr) + payload_size;
+	size_t len = sizeof(eth_hdr) + payload_size;
 	send_packet(sockfd, buffer, len, &device, count);
 
 	if (verbose) {

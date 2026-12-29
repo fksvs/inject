@@ -24,12 +24,12 @@ static unsigned short src_port, dst_port;
 static int count = 1, verbose = 0;
 static char *file_name = NULL, *iface = NULL;
 
-static unsigned short udp_check(ip_hdr *iph, udp_hdr *udph, char *payload,
-				size_t payload_size)
+/* the payload must already follow the header */
+static unsigned short udp_check(ip_hdr *iph, udp_hdr *udph, size_t payload_size)
 {
 	psd_hdr psh;
 	char *psd;
-	size_t psd_size;
+	size_t size = sizeof(udp_hdr) + payload_size;
 	unsigned short check;
 
 	memcpy(psh.src, iph->src, 4);
@@ -37,18 +37,16 @@ static unsigned short udp_check(ip_hdr *iph, udp_hdr *udph, char *payload,
 
 	psh.placeholder = 0;
 	psh.protocol = IPPROTO_UDP;
-	psh.length = htons(sizeof(udp_hdr) + payload_size);
+	psh.length = htons(size);
 
-	psd_size = sizeof(psd_hdr) + sizeof(udp_hdr) + payload_size;
+	if ((psd = malloc(sizeof(psd_hdr) + size)) == NULL) {
+		err_exit("out of memory");
+	}
 
-	psd = malloc(psd_size);
-	memset(psd, 0, psd_size);
+	memcpy(psd, &psh, sizeof(psd_hdr));
+	memcpy(psd + sizeof(psd_hdr), udph, size);
 
-	memcpy(psd, (char *)&psh, sizeof(psd_hdr));
-	memcpy(psd + sizeof(psd_hdr), udph, sizeof(udp_hdr));
-	memcpy(psd + sizeof(psd_hdr) + sizeof(udp_hdr), payload, payload_size);
-
-	check = checksum((unsigned short *)psd, psd_size);
+	check = checksum((unsigned short *)psd, sizeof(psd_hdr) + size);
 	free(psd);
 
 	return check;
@@ -60,19 +58,15 @@ void build_udp(char *buffer, char *payload, size_t payload_size,
 	ip_hdr *iph = (ip_hdr *)buffer;
 	udp_hdr *udph = (udp_hdr *)(buffer + sizeof(ip_hdr));
 	char *ptr = (buffer + sizeof(ip_hdr) + sizeof(udp_hdr));
-	size_t max_payload = BUFF_SIZE - sizeof(ip_hdr) - sizeof(udp_hdr);
 
-	if (payload != NULL && payload_size > 0) {
-		if (payload_size > max_payload) {
-			payload_size = max_payload;
-		}
+	if (payload_size > 0) {
 		memcpy(ptr, payload, payload_size);
 	}
 	udph->src = (src) ? htons(src) : htons(rand_port());
 	udph->dst = (dst) ? htons(dst) : htons(rand_port());
 	udph->length = htons(sizeof(udp_hdr) + payload_size);
 	udph->check = 0;
-	udph->check = udp_check(iph, udph, payload, payload_size);
+	udph->check = udp_check(iph, udph, payload_size);
 }
 
 static void validate_udp()
@@ -147,7 +141,7 @@ static void parser(int argc, char *argv[])
 
 void inject_udp(int argc, char *argv[])
 {
-	char buffer[BUFF_SIZE], *payload;
+	char buffer[BUFF_SIZE], *payload = NULL;
 	struct sockaddr_in sock_dst;
 	int sockfd;
 	size_t payload_size = 0;
@@ -168,11 +162,17 @@ void inject_udp(int argc, char *argv[])
 	sock_dst.sin_family = AF_INET;
 	sock_dst.sin_addr = dst_addr;
 
+	if (src_addr.s_addr == 0) {
+		src_addr = get_source_address(iface, dst_addr);
+	}
+
 	if (file_name) {
-		if ((payload = read_file(file_name)) == NULL) {
+		payload = read_file(file_name,
+				    BUFF_SIZE - sizeof(ip_hdr) - sizeof(udp_hdr),
+				    &payload_size);
+		if (payload == NULL) {
 			exit(EXIT_FAILURE);
 		}
-		payload_size = strlen(payload);
 	}
 
 	build_ip(buffer, payload_size, src_addr, dst_addr, ttl, service,
@@ -189,9 +189,7 @@ void inject_udp(int argc, char *argv[])
 		print_udp(udph);
 	}
 
-	if (file_name) {
-		free(payload);
-	}
+	free(payload);
 
 	close_sock(sockfd);
 	exit(EXIT_SUCCESS);

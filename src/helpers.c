@@ -68,36 +68,6 @@ void fill_device(struct sockaddr_ll *device, char *iface, unsigned char *mac)
         device->sll_halen = ETHER_ADDR_LEN;
 }
 
-unsigned int get_address()
-{
-        struct ifaddrs *addr, *temp;
-        struct sockaddr_in *ip_addr;
-        unsigned int ip;
-
-        if (getifaddrs(&addr) == -1) {
-                err_msg("helpers.c", "get_address", __LINE__, errno);
-                return -1;
-        }
-
-        for (temp = addr; temp != NULL; temp = temp->ifa_next) {
-                if (temp->ifa_addr == NULL) {
-                        continue;
-		}
-
-                if (temp->ifa_addr->sa_family == AF_INET &&
-                    strcmp(temp->ifa_name, "lo")) {
-                        ip_addr = (struct sockaddr_in *)temp->ifa_addr;
-                        ip = ip_addr->sin_addr.s_addr;
-
-                        break;
-                }
-        }
-
-        freeifaddrs(addr);
-
-        return ip;
-}
-
 int list_interfaces()
 {
         struct ifaddrs *addr, *temp;

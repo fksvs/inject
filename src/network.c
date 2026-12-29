@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <linux/if_ether.h>
 #include <net/ethernet.h>
@@ -47,6 +48,75 @@ void bind_iface(int sockfd, char *iface)
 		       strlen(iface)) == -1) {
 		err_exit("network interface '%s': %s", iface, strerror(errno));
 	}
+}
+
+static void query_iface(int sockfd, char *iface, unsigned long request,
+			struct ifreq *ifr)
+{
+	if (if_nametoindex(iface) == 0) {
+		err_exit("network interface '%s': %s", iface, strerror(errno));
+	}
+
+	/* the interface exists, so its name fits */
+	memset(ifr, 0, sizeof(*ifr));
+	strncpy(ifr->ifr_name, iface, IFNAMSIZ - 1);
+	if (ioctl(sockfd, request, ifr) == -1) {
+		if (request == SIOCGIFADDR && errno == EADDRNOTAVAIL) {
+			err_exit("network interface '%s' has no ip address, "
+				 "specify the source with -S", iface);
+		}
+		err_exit("network interface '%s': %s", iface, strerror(errno));
+	}
+}
+
+void get_iface_mac(int sockfd, char *iface, unsigned char *mac)
+{
+	struct ifreq ifr;
+
+	query_iface(sockfd, iface, SIOCGIFHWADDR, &ifr);
+	memcpy(mac, ifr.ifr_hwaddr.sa_data, ETHER_ADDR_LEN);
+}
+
+void get_iface_address(int sockfd, char *iface, unsigned char *addr)
+{
+	struct ifreq ifr;
+	struct sockaddr_in sock_addr;
+
+	/* packet sockets pass this request on to the IPv4 code */
+	query_iface(sockfd, iface, SIOCGIFADDR, &ifr);
+	memcpy(&sock_addr, &ifr.ifr_addr, sizeof(sock_addr));
+	memcpy(addr, &sock_addr.sin_addr, 4);
+}
+
+/* The address the kernel would use to reach dst. Connecting a UDP socket only
+ * looks up the route, it does not send anything. */
+struct in_addr get_source_address(char *iface, struct in_addr dst)
+{
+	struct sockaddr_in addr;
+	socklen_t len = sizeof(addr);
+	int sockfd, enable = 1;
+
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr = dst;
+	addr.sin_port = htons(9);
+
+	if ((sockfd = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
+		err_exit("cannot open socket: %s", strerror(errno));
+	}
+	if (iface) {
+		bind_iface(sockfd, iface);
+	}
+	if (setsockopt(sockfd, SOL_SOCKET, SO_BROADCAST, &enable,
+		       sizeof(enable)) == -1 ||
+	    connect(sockfd, (struct sockaddr *)&addr, sizeof(addr)) == -1 ||
+	    getsockname(sockfd, (struct sockaddr *)&addr, &len) == -1) {
+		err_exit("cannot find a source address, specify it with -S: %s",
+			 strerror(errno));
+	}
+	close_sock(sockfd);
+
+	return addr.sin_addr;
 }
 
 void close_sock(int sockfd)

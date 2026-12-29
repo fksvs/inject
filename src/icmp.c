@@ -121,6 +121,10 @@ void inject_icmp(int argc, char *argv[])
 	sock_dst.sin_family = AF_INET;
 	sock_dst.sin_addr = dst_addr;
 
+	if (src_addr.s_addr == 0) {
+		src_addr = get_source_address(iface, dst_addr);
+	}
+
 	build_ip(buffer, 0, src_addr, dst_addr, ttl, service, IPPROTO_ICMP);
 	build_icmp(buffer, icmp_type, icmp_code, 0);
 

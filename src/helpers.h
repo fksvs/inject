@@ -11,7 +11,6 @@ void err_msg(char *file_name, char *func, int line, int err);
 void err_exit(const char *format, ...)
 	__attribute__((format(printf, 1, 2), noreturn));
 void fill_device(struct sockaddr_ll *device, char *iface, unsigned char *mac);
-unsigned int get_address();
 int list_interfaces();
 void check_extra_args(int argc, char *argv[], int optind);
 unsigned long parse_number(const char *text, const char *name,

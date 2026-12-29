@@ -47,9 +47,6 @@ void build_ip(char *buffer, size_t payload_size, struct in_addr src,
 	iph->ttl = (ttl) ? ttl : DEFAULT_TTL;
 	iph->protocol = protocol;
 	iph->check = 0;
-	if (src.s_addr == 0) {
-		src.s_addr = get_address();
-	}
 	memcpy(iph->src, &src, 4);
 	memcpy(iph->dst, &dst, 4);
 	iph->check = checksum((unsigned short *)iph, iph->length);
@@ -134,6 +131,10 @@ void inject_ip(int argc, char *argv[])
 
 	sock_dst.sin_family = AF_INET;
 	sock_dst.sin_addr = dst_addr;
+
+	if (src_addr.s_addr == 0) {
+		src_addr = get_source_address(iface, dst_addr);
+	}
 
 	build_ip(buffer, 0, src_addr, dst_addr, ttl, service, 0);
 

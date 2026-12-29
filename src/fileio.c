@@ -1,44 +1,51 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
-#include <sys/stat.h>
 #include <fcntl.h>
 #include "fileio.h"
-#include "helpers.h"
 
-char *read_file(char *file_name)
+char *read_file(const char *file_name, size_t max, size_t *size)
 {
+	const char *error = NULL;
 	char *payload;
+	size_t total = 0;
+	ssize_t ret;
 	int fd;
-	struct stat st;
 
 	if ((fd = open(file_name, O_RDONLY)) == -1) {
-		err_msg("fileio.c", "read_file", __LINE__, errno);
-		return NULL;
-	}
-	if (fstat(fd, &st) == -1) {
-		err_msg("fileio.c", "read_file", __LINE__, errno);
-		close(fd);
+		fprintf(stderr, "[ERROR] %s: %s\n", file_name, strerror(errno));
 		return NULL;
 	}
 
-	/* Allocate buffer with extra byte for null terminator (file content is used as string) */
-	payload = malloc(st.st_size + 1);
-	if (payload == NULL) {
-		err_msg("fileio.c", "read_file", __LINE__, errno);
-		close(fd);
-		return NULL;
-	}
-	memset(payload, 0, st.st_size + 1);
-
-	if (read(fd, payload, st.st_size) == -1) {
-		err_msg("fileio.c", "read_file", __LINE__, errno);
-		free(payload);
-		close(fd);
-		return NULL;
+	/* the extra byte shows whether the file is longer than max */
+	if ((payload = malloc(max + 1)) == NULL) {
+		error = strerror(errno);
 	}
 
+	/* read until the end, the size of a pipe is not known in advance */
+	while (!error && total <= max) {
+		ret = read(fd, payload + total, max + 1 - total);
+		if (ret == 0) {
+			break;
+		} else if (ret > 0) {
+			total += ret;
+		} else if (errno != EINTR) {
+			error = strerror(errno);
+		}
+	}
 	close(fd);
+
+	if (!error && total > max) {
+		error = "too large for a packet";
+	}
+	if (error) {
+		fprintf(stderr, "[ERROR] %s: %s\n", file_name, error);
+		free(payload);
+		return NULL;
+	}
+
+	*size = total;
 	return payload;
 }

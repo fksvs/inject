@@ -175,6 +175,10 @@ class Arp(Case):
         f = self.send("arp", "-i", "va", "-S", "0.0.0.0", "-D", DST, "-r", "1")
         self.assertEqual(f[28:32], b"\0" * 4)
 
+    def test_explicit_zero_mac(self):
+        f = self.send("arp", "-i", "va", "-D", DST, "-K", "00:00:00:00:00:00")
+        self.assertEqual(f[32:38], b"\0" * 6)
+
     def test_interface_without_address(self):
         self.rejects("arp", "-i", "db", "-D", DST)
 

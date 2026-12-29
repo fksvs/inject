@@ -24,12 +24,12 @@ static unsigned short src_port, dst_port;
 static int count = 1, verbose = 0;
 static char *file_name = NULL, *iface = NULL;
 
-static unsigned short tcp_check(ip_hdr *iph, tcp_hdr *tcph, char *payload,
-				size_t payload_size)
+/* the payload must already follow the header */
+static unsigned short tcp_check(ip_hdr *iph, tcp_hdr *tcph, size_t payload_size)
 {
 	psd_hdr psh;
 	char *psd;
-	size_t psd_size;
+	size_t size = sizeof(tcp_hdr) + payload_size;
 	unsigned short check;
 
 	memcpy(psh.src, iph->src, 4);
@@ -37,18 +37,16 @@ static unsigned short tcp_check(ip_hdr *iph, tcp_hdr *tcph, char *payload,
 
 	psh.placeholder = 0;
 	psh.protocol = IPPROTO_TCP;
-	psh.length = htons(sizeof(tcp_hdr) + payload_size);
+	psh.length = htons(size);
 
-	psd_size = sizeof(psd_hdr) + sizeof(tcp_hdr) + payload_size;
+	if ((psd = malloc(sizeof(psd_hdr) + size)) == NULL) {
+		err_exit("out of memory");
+	}
 
-	psd = malloc(psd_size);
-	memset(psd, 0, psd_size);
+	memcpy(psd, &psh, sizeof(psd_hdr));
+	memcpy(psd + sizeof(psd_hdr), tcph, size);
 
-	memcpy(psd, (char *)&psh, sizeof(psd_hdr));
-	memcpy(psd + sizeof(psd_hdr), tcph, sizeof(tcp_hdr));
-	memcpy(psd + sizeof(psd_hdr) + sizeof(tcp_hdr), payload, payload_size);
-
-	check = checksum((unsigned short *)psd, psd_size);
+	check = checksum((unsigned short *)psd, sizeof(psd_hdr) + size);
 	free(psd);
 
 	return check;
@@ -61,12 +59,8 @@ void build_tcp(char *buffer, char *payload, size_t payload_size,
 	ip_hdr *iph = (ip_hdr *)buffer;
 	tcp_hdr *tcph = (tcp_hdr *)(buffer + sizeof(ip_hdr));
 	char *ptr = (buffer + sizeof(ip_hdr) + sizeof(tcp_hdr));
-	size_t max_payload = BUFF_SIZE - sizeof(ip_hdr) - sizeof(tcp_hdr);
 
-	if (payload != NULL && payload_size > 0) {
-		if (payload_size > max_payload) {
-			payload_size = max_payload;
-		}
+	if (payload_size > 0) {
 		memcpy(ptr, payload, payload_size);
 	}
 	tcph->src = (src) ? htons(src) : htons(rand_port());
@@ -78,7 +72,7 @@ void build_tcp(char *buffer, char *payload, size_t payload_size,
 	tcph->win = 0x0fff;
 	tcph->check = 0;
 	tcph->urgp = 0x0;
-	tcph->check = tcp_check(iph, tcph, payload, payload_size);
+	tcph->check = tcp_check(iph, tcph, payload_size);
 }
 
 static void validate_tcp()
@@ -203,11 +197,17 @@ void inject_tcp(int argc, char *argv[])
 	sock_dst.sin_family = AF_INET;
 	sock_dst.sin_addr = dst_addr;
 
+	if (src_addr.s_addr == 0) {
+		src_addr = get_source_address(iface, dst_addr);
+	}
+
 	if (file_name) {
-		if ((payload = read_file(file_name)) == NULL) {
+		payload = read_file(file_name,
+				    BUFF_SIZE - sizeof(ip_hdr) - sizeof(tcp_hdr),
+				    &payload_size);
+		if (payload == NULL) {
 			exit(EXIT_FAILURE);
 		}
-		payload_size = strlen(payload);
 	}
 
 	build_ip(buffer, payload_size, src_addr, dst_addr, ttl, service,
@@ -225,9 +225,7 @@ void inject_tcp(int argc, char *argv[])
 		print_tcp(tcph);
 	}
 
-	if (file_name) {
-		free(payload);
-	}
+	free(payload);
 
 	close_sock(sockfd);
 	exit(EXIT_SUCCESS);

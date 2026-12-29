@@ -31,40 +31,28 @@ static int sockfd;
 static char *iface;
 static int count = 1;
 static int verbose = 0;
-static int src_set = 0, dst_set = 0;
+static int src_set = 0, dst_set = 0, src_mac_set = 0, dst_mac_set = 0;
 
 static void validate_arp_packet()
 {
-	char zero[BUFF_SIZE];
-	memset(zero, 0, BUFF_SIZE);
-
 	if (!iface) {
 		err_exit("network interface not specified.");
-	}
-
-	if (!src_set) {
-		struct in_addr addr = { get_address() };
-		inet_pton(AF_INET, (const char *)inet_ntoa(addr), arp.src_ip);
 	}
 
 	if (!dst_set) {
 		err_exit("destination ip address not specified.");
 	}
 
-	if (!memcmp(&arp.src_mac, zero, ETHER_ADDR_LEN)) {
-		struct ifreq ifr;
-		memset(&ifr, 0, sizeof(struct ifreq));
-
-		memcpy(ifr.ifr_name, iface, strlen(iface));
-		if (ioctl(sockfd, SIOCGIFHWADDR, &ifr) == -1) {
-			err_msg("arp.c", "validate_arp_packet", __LINE__, errno);
-		}
-
-		memcpy(&arp.src_mac, ifr.ifr_hwaddr.sa_data, ETHER_ADDR_LEN);
+	if (!src_set) {
+		get_iface_address(sockfd, iface, arp.src_ip);
 	}
 
-	if (!memcmp(&arp.dst_mac, zero, ETHER_ADDR_LEN)) {
-		memset(&arp.dst_mac, 0xff, ETHER_ADDR_LEN);
+	if (!src_mac_set) {
+		get_iface_mac(sockfd, iface, arp.src_mac);
+	}
+
+	if (!dst_mac_set) {
+		memset(arp.dst_mac, 0xff, ETHER_ADDR_LEN);
 	}
 }
 
@@ -107,9 +95,11 @@ static void parse_arp(int argc, char *argv[])
 			break;
 		case 'M':
 			parse_mac_address(optarg, arp.src_mac);
+			src_mac_set = 1;
 			break;
 		case 'K':
 			parse_mac_address(optarg, arp.dst_mac);
+			dst_mac_set = 1;
 			break;
 		case 'S':
 			addr = parse_ip_address(optarg);
