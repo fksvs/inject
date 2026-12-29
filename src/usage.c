@@ -26,6 +26,11 @@ static void general_options(void)
 \t-h : this help message\n");
 }
 
+static void reply_options(void)
+{
+	fprintf(stderr, "\t-R [seconds] : wait this long and show the replies\n");
+}
+
 static void sniff_options(void)
 {
 	fprintf(stderr, "\n sniff options :\n\n\
@@ -34,7 +39,8 @@ static void sniff_options(void)
 \t-i : ip\n\
 \t-c : icmp\n\
 \t-t : tcp\n\
-\t-u : udp\n");
+\t-u : udp\n\
+\t-w [file] : also save the packets to a pcap file (- for standard output)\n");
 }
 
 static void eth_options(void)
@@ -106,6 +112,7 @@ void eth_usage(void)
 void arp_usage(void)
 {
 	general_options();
+	reply_options();
 	arp_options();
 	fprintf(stderr, "\n");
 }
@@ -113,6 +120,7 @@ void arp_usage(void)
 void ip_usage(void)
 {
 	general_options();
+	reply_options();
 	ip_options();
 	fprintf(stderr, "\n");
 }
@@ -120,6 +128,7 @@ void ip_usage(void)
 void icmp_usage(void)
 {
 	general_options();
+	reply_options();
 	ip_options();
 	icmp_options();
 	fprintf(stderr, "\n");
@@ -128,6 +137,7 @@ void icmp_usage(void)
 void tcp_usage(void)
 {
 	general_options();
+	reply_options();
 	ip_options();
 	tcp_options();
 	fprintf(stderr, "\n");
@@ -136,6 +146,7 @@ void tcp_usage(void)
 void udp_usage(void)
 {
 	general_options();
+	reply_options();
 	ip_options();
 	udp_options();
 	fprintf(stderr, "\n");

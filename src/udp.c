@@ -28,10 +28,10 @@ void inject_udp(const struct options *opts)
 		packet.udp.check = 0xffff;
 	}
 
-	send_ip(opts, &packet.ip);
-
 	if (opts->verbose) {
 		print_ip(&packet.ip);
 		print_udp(&packet.udp);
 	}
+
+	send_ip(opts, &packet.ip);
 }

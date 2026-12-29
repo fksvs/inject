@@ -41,9 +41,9 @@ void inject_ip(const struct options *opts)
 	ip_hdr packet;
 
 	build_ip(&packet, opts, 0, 0);
-	send_ip(opts, &packet);
-
 	if (opts->verbose) {
 		print_ip(&packet);
 	}
+
+	send_ip(opts, &packet);
 }

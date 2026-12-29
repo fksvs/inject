@@ -17,4 +17,7 @@ void bind_iface(int sockfd, const char *iface);
 /* The source address the kernel would use to reach dst, iface may be NULL */
 struct in_addr get_route_source(const char *iface, struct in_addr dst);
 
+/* Whether dst is a broadcast or multicast address */
+int is_group_address(const char *iface, struct in_addr dst);
+
 #endif

@@ -11,6 +11,7 @@ struct options {
 	int count;
 	int verbose;
 	const char *payload_file;
+	int reply_ms; /* how long to wait for replies, 0 is not at all */
 
 	/* ethernet and arp */
 	uint8_t src_mac[6], dst_mac[6];

@@ -138,3 +138,30 @@ struct in_addr get_route_source(const char *iface, struct in_addr dst)
 
 	return addr.sin_addr;
 }
+
+int is_group_address(const char *iface, struct in_addr dst)
+{
+	struct sockaddr_in addr;
+	int sockfd, group;
+
+	if (IN_MULTICAST(ntohl(dst.s_addr))) {
+		return 1;
+	}
+
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr = dst;
+	addr.sin_port = htons(9);
+
+	sockfd = open_query_socket();
+	if (iface) {
+		bind_iface(sockfd, iface);
+	}
+
+	/* without SO_BROADCAST the kernel refuses broadcast addresses */
+	group = connect(sockfd, (struct sockaddr *)&addr, sizeof(addr)) == -1 &&
+		errno == EACCES;
+	close(sockfd);
+
+	return group;
+}

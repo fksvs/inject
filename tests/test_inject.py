@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -105,6 +106,15 @@ class Case(unittest.TestCase):
         self.assertEqual(len(got), 1, res.stderr)
         self.stdout = res.stdout
         return got[0]
+
+    def open_tun(self):
+        """Create the interface tun0; what is written to it arrives there."""
+        tun = os.open("/dev/net/tun", os.O_RDWR)
+        self.addCleanup(os.close, tun)
+        fcntl.ioctl(tun, 0x400454CA,  # TUNSETIFF, IFF_TUN | IFF_NO_PI
+                    struct.pack("16sH14x", b"tun0", 0x1001))
+        subprocess.run(["ip", "link", "set", "tun0", "up"], check=True)
+        return tun
 
     def rejects(self, *args, prefix=()):
         """inject must fail cleanly, explain itself, and send nothing."""
@@ -418,8 +428,9 @@ TCP = struct.pack("!HHIIBBHHH", 3333, 4444, 0x01020304, 5, 0x50, 0x12, 100,
                   0xBEEF, 0)
 
 
-class Sniff(Case):
-    def sniff(self, frames, *flags, tty=True, poke=None):
+class SniffCase(Case):
+    def sniff(self, frames, *flags, tty=True, poke=None, check=None,
+              raw=False):
         """Output of `inject sniff` while the given frames are sent."""
         def sockets():
             with open("/proc/net/packet") as f:
@@ -441,6 +452,8 @@ class Sniff(Case):
                 self.sock.send(f)
             time.sleep(0.2)
             self.assertIsNone(proc.poll(), "sniffer stopped by itself")
+            if check:
+                check()
         finally:
             proc.send_signal(signal.SIGINT)
             self.assertEqual(proc.wait(5), -signal.SIGINT)
@@ -453,8 +466,10 @@ class Sniff(Case):
             if not chunk:
                 break
             data += chunk
-        return data.decode().replace("\r\n", "\n")
+        return data if raw else data.decode().replace("\r\n", "\n")
 
+
+class Sniff(SniffCase):
     def test_byte_order(self):
         text = self.sniff([ipv4(6, TCP)])
         self.assertIn("%s --> %s 2048\n" % (VB_MAC, VA_MAC), text)
@@ -532,11 +547,7 @@ class Sniff(Case):
 
     def test_interface_without_ethernet(self):
         # VPN interfaces deliver IP packets with no Ethernet header
-        tun = os.open("/dev/net/tun", os.O_RDWR)
-        self.addCleanup(os.close, tun)
-        fcntl.ioctl(tun, 0x400454CA,  # TUNSETIFF, IFF_TUN | IFF_NO_PI
-                    struct.pack("16sH14x", b"tun0", 0x1001))
-        subprocess.run(["ip", "link", "set", "tun0", "up"], check=True)
+        tun = self.open_tun()
         text = self.sniff([], poke=lambda proc: os.write(
             tun, ipv4(17, UDP)[14:]))
         self.assertIn("10.0.0.2 --> 10.0.0.99", text)
@@ -557,9 +568,265 @@ class Sniff(Case):
                       self.sniff([ipv4(17, UDP)], "-u", poke=poke))
 
 
+def read_pcap(data):
+    """[(time, frame)] of a pcap file, checking every length."""
+    magic, major, minor, _, _, _, link = struct.unpack("=IHHIIII", data[:24])
+    assert (magic, major, minor, link) == (0xA1B2C3D4, 2, 4, 1)
+    out, pos = [], 24
+    while pos < len(data):
+        sec, usec, size, full = struct.unpack("=IIII", data[pos:pos + 16])
+        assert size == full and pos + 16 + size <= len(data) and usec < 10**6
+        out.append((sec + usec / 1e6, data[pos + 16:pos + 16 + size]))
+        pos += 16 + size
+    return out
+
+
+class Pcap(SniffCase):
+    """Frames sent on vb are captured twice: leaving vb and entering va."""
+
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "out.pcap")
+
+    def saved(self):
+        with open(self.path, "rb") as f:
+            return read_pcap(f.read())
+
+    def test_exact_frames(self):
+        frames = [ipv4(17, UDP), ipv4(6, TCP), ipv4(17, UDP + bytes(1400)),
+                  ipv4(17, UDP + b"x")]
+        text = self.sniff(frames, "-t", "-u", "-w", self.path)
+        got = self.saved()
+        for frame in frames:
+            self.assertEqual([f for _, f in got].count(frame), 2)
+        self.assertEqual(len(got), 8)
+        for when, _ in got:
+            self.assertLess(abs(when - time.time()), 5)
+        self.assertIn("1111 --> 2222", text)
+
+    def test_filter_applies(self):
+        self.sniff([ipv4(17, UDP), ipv4(6, TCP)], "-u", "-w", self.path)
+        self.assertEqual({f for _, f in self.saved()}, {ipv4(17, UDP)})
+
+    def test_vlan_tag_is_kept(self):
+        plain = ipv4(17, UDP)
+        tagged = plain[:12] + b"\x81\x00\x20\x2a" + plain[12:]
+        self.sniff([tagged], "-w", self.path)
+        got = [f for _, f in self.saved() if UDP in f]
+        self.assertEqual(got, [tagged] * 2)
+
+    def test_interface_without_ethernet(self):
+        tun, packet = self.open_tun(), ipv4(17, UDP)[14:]
+        self.sniff([], "-u", "-w", self.path,
+                   poke=lambda proc: os.write(tun, packet))
+        self.assertEqual([f for _, f in self.saved()],
+                         [bytes(12) + b"\x08\x00" + packet])
+
+    def test_loopback_is_saved_once(self):
+        self.sniff([], "-i", "-w", self.path,
+                   poke=lambda proc: run("ip", "-D", "127.0.0.1", "-S",
+                                         "127.0.0.1", "-o", "7"))
+        self.assertEqual([IPv4(f).tos for _, f in self.saved()].count(7), 1)
+
+    def test_readable_while_running(self):
+        self.sniff([ipv4(17, UDP)], "-u", "-w", self.path,
+                   check=lambda: self.assertEqual(len(self.saved()), 2))
+
+    def test_standard_output(self):
+        data = self.sniff([ipv4(17, UDP)], "-u", "-w", "-", tty=False,
+                          raw=True)
+        self.assertEqual([f for _, f in read_pcap(data)], [ipv4(17, UDP)] * 2)
+
+    def test_failure_keeps_existing_file(self):
+        with open(self.path, "w") as f:
+            f.write("precious")
+        self.rejects("sniff", "-w", self.path, prefix=(
+            "setpriv", "--bounding-set", "-net_raw", "--inh-caps",
+            "-net_raw"))
+        with open(self.path) as f:
+            self.assertEqual(f.read(), "precious")
+
+    def test_unwritable(self):
+        self.rejects("sniff", "-w", "/nonexistent/x")
+        self.rejects("sniff", "-w", "/dev/full")
+
+
+def build_ipv4(src, dst, proto, body):
+    return struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(body), 1, 0, 64,
+                       proto, 0, socket.inet_aton(src),
+                       socket.inet_aton(dst)) + body
+
+
+class ReplyCase(Case):
+    def ask(self, *args, answer=None, wait="0.4"):
+        """Run inject -R; answer(frame) lists the packets to send back."""
+        def respond():
+            while not done.is_set():
+                if not select.select([self.sock], [], [], 0.02)[0]:
+                    continue
+                data, addr = self.sock.recvfrom(70000)
+                if addr[2] == socket.PACKET_OUTGOING:
+                    continue
+                if data[12:14] in (b"\x08\x00", b"\x08\x06"):
+                    for packet in answer(data):
+                        self.sock.send(ETH + data[12:14] + packet)
+
+        done = threading.Event()
+        thread = threading.Thread(target=respond)
+        if answer:
+            thread.start()
+        try:
+            return run(*args, "-R", wait)
+        finally:
+            done.set()
+            if answer:
+                thread.join()
+
+    def answered(self, res, count, *texts):
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.count("reply    |"), count, res.stdout)
+        for text in texts:
+            self.assertIn(text, res.stdout)
+
+    def silent(self, res):
+        self.assertEqual(res.returncode, 1)
+        self.assertEqual(res.stdout, "")
+        self.assertIn("no reply", res.stderr)
+
+
+class ReplyKernel(ReplyCase):
+    """Replies from the network stack of this namespace."""
+
+    def test_ping(self):
+        for dst in ("127.0.0.1", SRC):
+            with self.subTest(dst):
+                res = self.ask("icmp", "-D", dst, "-t", "8")
+                self.answered(res, 1, "type:0 (echo reply)")
+                self.assertRegex(res.stdout, r"#1 after \d+\.\d{3} ms\n")
+
+    def test_ping_several(self):
+        res = self.ask("icmp", "-D", "127.0.0.1", "-t", "8", "-c", "3")
+        self.answered(res, 3, "#3\n")
+
+    def test_verbose_prints_ours_first(self):
+        res = self.ask("icmp", "-D", "127.0.0.1", "-t", "8", "-v")
+        self.assertLess(res.stdout.index("echo request"),
+                        res.stdout.index("reply    |"))
+
+    def test_closed_tcp_port(self):
+        res = self.ask("tcp", "-D", "127.0.0.1", "-d", "1", "-f", "syn")
+        self.answered(res, 1, "flag:rst,ack,")
+
+    def test_open_tcp_port(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        port = str(server.getsockname()[1])
+        res = self.ask("tcp", "-D", "127.0.0.1", "-d", port, "-f", "syn")
+        self.answered(res, 1, "flag:syn,ack,")
+
+    def test_closed_udp_port(self):
+        res = self.ask("udp", "-D", "127.0.0.1", "-d", "1")
+        self.answered(res, 1, "type:3 (destination unreachable) code:3")
+
+    def test_own_packet_is_not_a_reply(self):
+        # equal ports: our packet looks like its own answer
+        server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(server.close)
+        server.bind(("127.0.0.1", 0))
+        port = str(server.getsockname()[1])
+        self.silent(self.ask("udp", "-D", "127.0.0.1", "-s", port, "-d", port,
+                             wait="0.1"))
+
+    def test_unsupported_protocol(self):
+        res = self.ask("ip", "-D", "127.0.0.1")
+        self.answered(res, 1, "type:3 (destination unreachable) code:2")
+
+    def test_silence(self):
+        for args in ("icmp -t 8", "tcp -f syn", "udp", "arp -i va", "ip"):
+            with self.subTest(args):
+                self.silent(self.ask(*args.split(), "-D", DST, wait="0.1"))
+
+    def test_bad_time(self):
+        for bad in ("0", "-1", "x", "", ".", "1.2.3", "1e3", "nan",
+                    "100000", "0x1"):
+            with self.subTest(bad):
+                self.rejects("ip", "-D", DST, "-R", bad)
+        self.rejects("eth", "-i", "va", "-R", "1")
+
+
+class ReplyNetwork(ReplyCase):
+    """Replies made up by the tests on the other end of the cable."""
+
+    def test_arp(self):
+        def answer(sender):
+            return lambda f: [f[14:20] + b"\0\2" + mac(VB_MAC) +
+                              socket.inet_aton(sender) + f[22:32]]
+        args = ("arp", "-i", "va", "-D", DST)
+        self.answered(self.ask(*args, answer=answer(DST)), 1,
+                      "%s --> %s 10.0.0.2 --> 10.0.0.1 reply" %
+                      (VB_MAC, VA_MAC))
+        self.silent(self.ask(*args, answer=answer("10.0.0.3")))
+
+    def test_udp_matching(self):
+        def answer(src=DST, dst=SRC, swap=True, port=0):
+            def make(frame):
+                sport, dport = struct.unpack("!HH", IPv4(frame).body[:4])
+                if swap:
+                    sport, dport = dport, sport
+                return [build_ipv4(src, dst, 17, struct.pack(
+                    "!HHHH", sport, dport ^ port, 8, 0))]
+            return make
+        args = ("udp", "-D", DST, "-s", "4000", "-d", "53")
+        self.answered(self.ask(*args, answer=answer()), 1, "53 --> 4000")
+        for wrong in (dict(src="10.0.0.3"), dict(dst="10.0.0.3"),
+                      dict(swap=False), dict(port=1)):
+            with self.subTest(wrong):
+                self.silent(self.ask(*args, answer=answer(**wrong)))
+
+    def test_ping_other_id(self):
+        def answer(change):
+            return lambda f: [build_ipv4(DST, SRC, 1, bytes([0, 0, 0, 0]) + (
+                bytes([IPv4(f).body[4] ^ change]) + IPv4(f).body[5:8]))]
+        args = ("icmp", "-D", DST, "-t", "8")
+        self.answered(self.ask(*args, answer=answer(0)), 1, "echo reply")
+        self.silent(self.ask(*args, answer=answer(1)))
+
+    def test_error_from_router(self):
+        def answer(change=0, cut=28):
+            def make(frame):
+                inner = bytearray(frame[14:][:cut])
+                if change:
+                    inner[21] ^= change  # source port
+                return [build_ipv4("10.0.0.254", SRC, 1,
+                                   b"\x0b\0\0\0\0\0\0\0" + bytes(inner))]
+            return make
+        args = ("tcp", "-D", DST, "-f", "syn", "-T", "1")
+        self.answered(self.ask(*args, answer=answer()), 1,
+                      "10.0.0.254 --> 10.0.0.1", "time exceeded")
+        for wrong in (dict(change=1), dict(cut=22), dict(cut=10),
+                      dict(cut=0)):
+            with self.subTest(wrong):
+                self.silent(self.ask(*args, answer=answer(**wrong)))
+
+    def test_broadcast_ping(self):
+        def answer(frame):
+            return [build_ipv4("10.0.0.%d" % n, SRC, 1,
+                               bytes(4) + IPv4(frame).body[4:8])
+                    for n in (8, 9)]
+        for dst in ("10.0.0.255", "255.255.255.255"):
+            with self.subTest(dst):
+                res = self.ask("icmp", "-i", "va", "-D", dst, "-S", SRC,
+                               "-t", "8", answer=answer)
+                self.answered(res, 2, "10.0.0.8 -->", "10.0.0.9 -->")
+
+
 def run_all():
     """Run every test class at the same time, each in its own namespace."""
-    names = [c.__name__ for c in Case.__subclasses__()]
+    names = [c.__name__ for c in list(globals().values())
+             if isinstance(c, type) and issubclass(c, Case) and
+             any(n.startswith("test_") for n in vars(c))]
     procs = [subprocess.Popen([sys.executable, os.path.abspath(__file__), n],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True) for n in names]
@@ -567,7 +834,7 @@ def run_all():
     for name, proc in zip(names, procs):
         text = proc.communicate()[0]
         failed |= proc.returncode
-        print("%-10s %s" % (name, text.splitlines()[-1]))
+        print("%-14s %s" % (name, text.splitlines()[-1]))
         if proc.returncode:
             print(text)
     return 1 if failed else 0

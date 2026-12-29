@@ -31,6 +31,27 @@ static unsigned long parse_number(const char *text, const char *name,
 	return value;
 }
 
+/* seconds with an optional fraction */
+static int parse_milliseconds(const char *text, const char *name)
+{
+	double value = 0;
+
+	if (strspn(text, "0123456789.") == strlen(text)) {
+		char *end;
+
+		value = strtod(text, &end);
+		if (*end != '\0') {
+			value = 0;
+		}
+	}
+	if (value < 0.001 || value > 86400) {
+		err_exit("invalid %s: '%s' (must be 0.001-86400 seconds)", name,
+			 text);
+	}
+
+	return value * 1000 + 0.5;
+}
+
 static struct in_addr parse_ip_address(const char *text)
 {
 	struct in_addr addr;
@@ -127,6 +148,10 @@ void parse_options(int argc, char *argv[], const char *letters,
 		case 'h':
 			usage();
 			exit(EXIT_SUCCESS);
+		case 'R':
+			opts->reply_ms =
+				parse_milliseconds(optarg, "reply time");
+			break;
 		case 'a':
 			opts->payload_file = optarg;
 			break;

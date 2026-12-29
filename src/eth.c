@@ -41,9 +41,9 @@ void inject_eth(const struct options *opts)
 	payload_len = load_payload(opts->payload_file, frame.payload,
 				   sizeof(frame.payload));
 
-	send_frame(opts, &frame, sizeof(eth_hdr) + payload_len);
-
 	if (opts->verbose) {
 		print_eth(&frame.eth);
 	}
+
+	send_frame(opts, &frame, sizeof(eth_hdr) + payload_len);
 }

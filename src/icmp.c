@@ -21,10 +21,10 @@ void inject_icmp(const struct options *opts)
 	packet.icmp.check = 0;
 	packet.icmp.check = checksum(&packet.icmp, sizeof(icmp_hdr));
 
-	send_ip(opts, &packet.ip);
-
 	if (opts->verbose) {
 		print_ip(&packet.ip);
 		print_icmp(&packet.icmp);
 	}
+
+	send_ip(opts, &packet.ip);
 }

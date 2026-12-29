@@ -34,10 +34,10 @@ void inject_arp(const struct options *opts)
 	memcpy(frame.arp.src_ip, &src_ip, sizeof(frame.arp.src_ip));
 	memcpy(frame.arp.dst_ip, &opts->dst_ip, sizeof(frame.arp.dst_ip));
 
-	send_frame(opts, &frame, sizeof(frame));
-
 	if (opts->verbose) {
 		print_eth(&frame.eth);
 		print_arp(&frame.arp);
 	}
+
+	send_frame(opts, &frame, sizeof(frame));
 }

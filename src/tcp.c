@@ -29,10 +29,10 @@ void inject_tcp(const struct options *opts)
 	packet.tcp.urgp = 0;
 	packet.tcp.check = transport_checksum(&packet.ip, &packet.tcp, len);
 
-	send_ip(opts, &packet.ip);
-
 	if (opts->verbose) {
 		print_ip(&packet.ip);
 		print_tcp(&packet.tcp);
 	}
+
+	send_ip(opts, &packet.ip);
 }

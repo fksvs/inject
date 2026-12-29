@@ -15,11 +15,11 @@ static const struct {
 	void (*inject)(const struct options *opts);
 } protocols[] = {
 	{ "eth", "i:c:vhM:K:p:a:", eth_usage, inject_eth },
-	{ "arp", "i:c:vhM:K:S:D:r:", arp_usage, inject_arp },
-	{ "ip", "i:c:vhS:D:T:o:", ip_usage, inject_ip },
-	{ "icmp", "i:c:vhS:D:T:o:t:C:", icmp_usage, inject_icmp },
-	{ "tcp", "i:c:vhS:D:T:o:s:d:f:a:", tcp_usage, inject_tcp },
-	{ "udp", "i:c:vhS:D:T:o:s:d:a:", udp_usage, inject_udp },
+	{ "arp", "i:c:vhR:M:K:S:D:r:", arp_usage, inject_arp },
+	{ "ip", "i:c:vhR:S:D:T:o:", ip_usage, inject_ip },
+	{ "icmp", "i:c:vhR:S:D:T:o:t:C:", icmp_usage, inject_icmp },
+	{ "tcp", "i:c:vhR:S:D:T:o:s:d:f:a:", tcp_usage, inject_tcp },
+	{ "udp", "i:c:vhR:S:D:T:o:s:d:a:", udp_usage, inject_udp },
 };
 
 static void inject_protocol(int argc, char *argv[])

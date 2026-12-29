@@ -16,6 +16,8 @@ Supported Protocols and Key Features
 * **Network Packet Injecting** : Create and send custom network packets on specified network interfaces.
 * **Payload Integration**: Load payload files into network packets.
 * **Network Sniffing** : Capture network packets with customizable filtering options to focus on specific network protocols.
+* **Pcap Files** : Save captured packets for Wireshark, tcpdump and other tools.
+* **Replies** : Show the answers to the packets you send.
 
 Installation
 ---
@@ -88,6 +90,21 @@ inject sniff
 Sniffing only TCP and UDP packets:
 ```console
 inject sniff -t -u
+```
+---
+Sniffing UDP packets and saving them to a pcap file, which Wireshark and tcpdump can open:
+```console
+inject sniff -u -w capture.pcap
+```
+---
+Watching the packets live in Wireshark:
+```console
+inject sniff -w - | wireshark -k -i -
+```
+---
+Sending a SYN and showing the replies that arrive within 1 second (`-R` works with `arp`, `ip`, `icmp`, `tcp` and `udp`, also shows ICMP errors from routers, and exits with a failure if there is no reply):
+```console
+inject tcp -D 192.168.1.1 -d 80 -f syn -R 1
 ```
 ---
 
