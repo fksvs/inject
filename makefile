@@ -1,6 +1,9 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -Werror -Wpedantic
 
+# Track included headers, so that changing one rebuilds what uses it
+CPPFLAGS += -MMD -MP
+
 # Debug build flags
 DEBUG_FLAGS = -g -O0 -DDEBUG
 
@@ -10,6 +13,7 @@ BINDIR = $(PREFIX)/bin
 
 SOURCES = $(wildcard src/*.c)
 OBJECTS = $(SOURCES:.c=.o)
+DEPENDS = $(SOURCES:.c=.d)
 TARGET = inject
 
 # Default target
@@ -35,4 +39,6 @@ test: $(TARGET)
 
 .PHONY: clean debug install uninstall test
 clean:
-	rm -f $(TARGET) $(OBJECTS)
+	rm -f $(TARGET) $(OBJECTS) $(DEPENDS)
+
+-include $(DEPENDS)

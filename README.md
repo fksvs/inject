@@ -38,13 +38,21 @@ cd inject
 make
 ```
 
+- Optionally, run the tests. They need `python3` and run in a private network namespace, without root and without sending anything to your network:
+
+```console
+make test
+```
+
+Sending and sniffing packets requires root (or the `CAP_NET_RAW` capability).
+
 Usage Examples
 --------------
 
 Ethernet packet with the payload `payload.txt` to the MAC address `00:11:22:33:44:55` using `wlp5s0` network interface:
 
 ```console
-inject eth -i wlp5s0 -K 00:11:22:33:44:5 -a payload.txt
+inject eth -i wlp5s0 -K 00:11:22:33:44:55 -a payload.txt
 ```
 ---
 ARP request from the MAC address `00:11:22:33:44:55` asking who has the IP address `192.168.0.1`:
@@ -57,7 +65,7 @@ IP packet from the IP address `192.168.1.40` to the IP address `192.168.1.1` wit
 inject ip -S 192.168.1.40 -D 192.168.1.1 -T 48
 ```
 ---
-TCP packet with the payload file `payload.txt` from the IP address `192.168.1.50` to the IP address `192.168.1.1` with the source port `4444`, the destination port `80`, and the `SYN` flag:
+TCP packet with the payload file `payload.txt` from the IP address `192.168.1.50` to the IP address `192.168.1.1` with the source port `4444`, the destination port `80`, and the `SYN` flag (separate several flags with commas, such as `syn,ack`):
 ```console
 inject tcp -S 192.168.1.50 -s 4444 -D 192.168.1.1 -d 80 -f syn -a payload.txt
 ```

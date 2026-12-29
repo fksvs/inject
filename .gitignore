@@ -4,6 +4,9 @@
 # ignore object files
 *.o
 
+# ignore dependency files
+*.d
+
 # ignore executable
 *.out
 inject
