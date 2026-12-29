@@ -16,7 +16,7 @@
 
 static struct in_addr src_addr, dst_addr;
 static int dst_set = 0;
-static unsigned char ttl, service = 0;
+static unsigned char ttl = DEFAULT_TTL, service = 0;
 static int count = 1, verbose = 0;
 static char *iface = NULL;
 
@@ -38,18 +38,18 @@ void build_ip(char *buffer, size_t payload_size, struct in_addr src,
 		protocol_size = sizeof(udp_hdr);
 		break;
 	}
-	iph->length = sizeof(ip_hdr) + protocol_size + payload_size;
+	iph->length = htons(sizeof(ip_hdr) + protocol_size + payload_size);
 
 	iph->ver_ihl = 0x45;
 	iph->service = service;
 	iph->ident = htons(getpid());
 	iph->frag = 0x00;
-	iph->ttl = (ttl) ? ttl : DEFAULT_TTL;
+	iph->ttl = ttl;
 	iph->protocol = protocol;
 	iph->check = 0;
 	memcpy(iph->src, &src, 4);
 	memcpy(iph->dst, &dst, 4);
-	iph->check = checksum((unsigned short *)iph, iph->length);
+	iph->check = checksum((unsigned short *)iph, sizeof(ip_hdr));
 }
 
 static void validate_ip()
@@ -139,7 +139,7 @@ void inject_ip(int argc, char *argv[])
 	build_ip(buffer, 0, src_addr, dst_addr, ttl, service, 0);
 
 	ip_hdr *iph = (ip_hdr *)buffer;
-	send_raw(sockfd, buffer, iph->length, &sock_dst, count);
+	send_raw(sockfd, buffer, ntohs(iph->length), &sock_dst, count);
 
 	if (verbose) {
 		ip_hdr *iph = (ip_hdr *)buffer;

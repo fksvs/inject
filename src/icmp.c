@@ -17,7 +17,7 @@
 
 static struct in_addr src_addr, dst_addr;
 static int dst_set = 0;
-static unsigned char ttl, service = 0, icmp_type, icmp_code;
+static unsigned char ttl = DEFAULT_TTL, service = 0, icmp_type, icmp_code;
 static int count = 1, verbose = 0;
 static char *iface = NULL;
 
@@ -28,7 +28,7 @@ void build_icmp(char *buffer, unsigned char type, unsigned char code,
 
 	icmph->type = type;
 	icmph->code = code;
-	icmph->seq = seq;
+	icmph->seq = htons(seq);
 	icmph->id = htons(getpid());
 	icmph->check = 0;
 	icmph->check = checksum((unsigned short *)icmph, sizeof(icmp_hdr));
@@ -129,7 +129,7 @@ void inject_icmp(int argc, char *argv[])
 	build_icmp(buffer, icmp_type, icmp_code, 0);
 
 	ip_hdr *iph = (ip_hdr *)buffer;
-	send_raw(sockfd, buffer, iph->length, &sock_dst, count);
+	send_raw(sockfd, buffer, ntohs(iph->length), &sock_dst, count);
 
 	if (verbose) {
 		ip_hdr *iph = (ip_hdr *)buffer;

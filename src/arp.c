@@ -78,6 +78,7 @@ static void parse_arp(int argc, char *argv[])
 	arp.ptype = htons(ETH_P_IP);
 	arp.hlen = ETHER_ADDR_LEN;
 	arp.plen = 4;
+	arp.oper = htons(1);
 
 	while ((opt = getopt(argc, argv, "i:c:vhM:K:S:D:r:")) != -1) {
 		switch (opt) {

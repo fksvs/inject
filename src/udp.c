@@ -19,7 +19,7 @@
 
 static struct in_addr src_addr, dst_addr;
 static int dst_set = 0;
-static unsigned char ttl, service = 0;
+static unsigned char ttl = DEFAULT_TTL, service = 0;
 static unsigned short src_port, dst_port;
 static int count = 1, verbose = 0;
 static char *file_name = NULL, *iface = NULL;
@@ -67,6 +67,10 @@ void build_udp(char *buffer, char *payload, size_t payload_size,
 	udph->length = htons(sizeof(udp_hdr) + payload_size);
 	udph->check = 0;
 	udph->check = udp_check(iph, udph, payload_size);
+	if (udph->check == 0) {
+		/* 0 means that there is no checksum */
+		udph->check = 0xffff;
+	}
 }
 
 static void validate_udp()
@@ -180,7 +184,7 @@ void inject_udp(int argc, char *argv[])
 	build_udp(buffer, payload, payload_size, src_port, dst_port);
 
 	ip_hdr *iph = (ip_hdr *)buffer;
-	send_raw(sockfd, buffer, iph->length, &sock_dst, count);
+	send_raw(sockfd, buffer, ntohs(iph->length), &sock_dst, count);
 
 	if (verbose) {
 		ip_hdr *iph = (ip_hdr *)buffer;

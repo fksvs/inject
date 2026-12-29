@@ -52,7 +52,7 @@ void arp_usage()
 \t-K [mac address] : destination mac address\n\
 \t-S [ip address] : source ip address\n\
 \t-D [ip address] : destination ip address\n\
-\t-r [operation] : ARP operation\n");
+\t-r [operation] : ARP operation (1: request, 2: reply, default 1)\n");
 }
 
 void ip_usage()

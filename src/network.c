@@ -31,6 +31,9 @@ int init_socket()
 	if (setsockopt(sockfd, IPPROTO_IP, IP_HDRINCL, &enable, sizeof(int)) < 0) {
 		err_exit("IP_HDRINCL: %s", strerror(errno));
 	}
+	if (setsockopt(sockfd, SOL_SOCKET, SO_BROADCAST, &enable, sizeof(int)) < 0) {
+		err_exit("SO_BROADCAST: %s", strerror(errno));
+	}
 
 	return sockfd;
 }
