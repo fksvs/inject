@@ -8,6 +8,7 @@ need no root and cannot reach the real network. Inside it, `va` (10.0.0.1) and
 
     INJECT=path/to/binary python3 tests/test_inject.py [-v] [Class.test ...]
 """
+import fcntl
 import os
 import pty
 import select
@@ -512,6 +513,19 @@ class Sniff(Case):
         frame[14] = 0x42
         self.assertNotIn("-->", self.sniff([bytes(frame)], "-u"))
 
+    def test_interface_without_ethernet(self):
+        # VPN interfaces deliver IP packets with no Ethernet header
+        tun = os.open("/dev/net/tun", os.O_RDWR)
+        self.addCleanup(os.close, tun)
+        fcntl.ioctl(tun, 0x400454CA,  # TUNSETIFF, IFF_TUN | IFF_NO_PI
+                    struct.pack("16sH14x", b"tun0", 0x1001))
+        subprocess.run(["ip", "link", "set", "tun0", "up"], check=True)
+        text = self.sniff([], poke=lambda proc: os.write(
+            tun, ipv4(17, UDP)[14:]))
+        self.assertIn("10.0.0.2 --> 10.0.0.99", text)
+        self.assertIn("1111 --> 2222", text)
+        self.assertNotIn("45:00", text)  # IP header shown as a mac address
+
     def test_piped_output_survives_interrupt(self):
         self.assertIn("1111 --> 2222",
                       self.sniff([ipv4(17, UDP)], "-u", tty=False))
@@ -531,5 +545,7 @@ if __name__ == "__main__":
         os.environ["INJECT_TEST_NS"] = "1"
         os.execvp("unshare", ["unshare", "-Urn", sys.executable,
                               os.path.abspath(__file__), *sys.argv[1:]])
+    # a background job ignores SIGINT, and inject would inherit that
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     setup_network()
     unittest.main()

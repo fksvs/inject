@@ -8,7 +8,9 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <net/ethernet.h>
+#include <linux/if_arp.h>
 #include <linux/if_ether.h>
+#include <linux/if_packet.h>
 #include "network.h"
 #include "type.h"
 #include "sniff.h"
@@ -166,6 +168,8 @@ static void parser(int argc, char *argv[])
 
 void sniff_network(int argc, char *argv[])
 {
+	struct sockaddr_ll addr;
+	socklen_t addrlen;
 	int sockfd, total;
 	char buffer[BUFF_SIZE];
 
@@ -176,11 +180,24 @@ void sniff_network(int argc, char *argv[])
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	while (1) {
-		total = recvfrom(sockfd, buffer, BUFF_SIZE, 0, NULL, NULL);
+		addrlen = sizeof(addr);
+		total = recvfrom(sockfd, buffer, BUFF_SIZE, 0,
+				 (struct sockaddr *)&addr, &addrlen);
 		if (total < 0) {
 			err_exit("cannot receive: %s", strerror(errno));
 		}
 
-		output_packet(buffer, total, flag);
+		switch (addr.sll_hatype) {
+		case ARPHRD_ETHER:
+		case ARPHRD_LOOPBACK:
+			output_packet(buffer, total, flag);
+			break;
+		case ARPHRD_NONE:
+			/* VPN interfaces have no link layer header */
+			if (addr.sll_protocol == htons(ETH_P_IP)) {
+				output_ip(buffer, total, flag);
+			}
+			break;
+		}
 	}
 }
