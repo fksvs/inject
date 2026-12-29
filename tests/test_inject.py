@@ -223,8 +223,12 @@ class Ip(Case):
         self.assertIn("len:20\n", self.stdout)
 
     def test_count(self):
-        self.assertEqual(run("ip", "-D", DST, "-c", "5").returncode, 0)
-        self.assertEqual(len(self.frames()), 5)
+        # packets are sent in batches of 64
+        for count in (5, 64, 130):
+            with self.subTest(count):
+                res = run("ip", "-D", DST, "-c", str(count))
+                self.assertEqual(res.returncode, 0)
+                self.assertEqual(len(self.frames()), count)
 
 
 class Icmp(Case):
@@ -439,7 +443,7 @@ class Sniff(Case):
             self.assertIsNone(proc.poll(), "sniffer stopped by itself")
         finally:
             proc.send_signal(signal.SIGINT)
-            proc.wait(5)
+            self.assertEqual(proc.wait(5), -signal.SIGINT)
         data = b""
         while select.select([out], [], [], 0)[0]:
             try:
@@ -477,6 +481,19 @@ class Sniff(Case):
         text = self.sniff([ipv4(6, TCP), ipv4(17, UDP)], "-u")
         self.assertIn("1111 --> 2222 check:abcd\n", text)
         self.assertNotRegex(text, r"(?m)^(tcp|ip|ethernet)")
+
+    def test_filter_combinations(self):
+        names = {"-e": "ethernet", "-a": "arp", "-i": "ip", "-c": "icmp",
+                 "-t": "tcp", "-u": "udp"}
+        frames = [ETH + b"\x08\x06" + bytes(28), ipv4(1, bytes(8)),
+                  ipv4(6, TCP), ipv4(17, UDP), ipv4(47, bytes(8))]
+        for flags in ("-e", "-a", "-i", "-c", "-t", "-u", "-a -u", "-c -t",
+                      "-a -i", "-a -c -t -u", "-i -u", "-e -t"):
+            with self.subTest(flags):
+                text = self.sniff(frames, *flags.split())
+                self.assertEqual({line.split()[0] for line in
+                                  text.splitlines()},
+                                 {names[f] for f in flags.split()})
 
     def test_ip_options(self):
         text = self.sniff([ipv4(17, UDP, options=b"\1" * 8)], "-u")
@@ -540,7 +557,25 @@ class Sniff(Case):
                       self.sniff([ipv4(17, UDP)], "-u", poke=poke))
 
 
+def run_all():
+    """Run every test class at the same time, each in its own namespace."""
+    names = [c.__name__ for c in Case.__subclasses__()]
+    procs = [subprocess.Popen([sys.executable, os.path.abspath(__file__), n],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True) for n in names]
+    failed = 0
+    for name, proc in zip(names, procs):
+        text = proc.communicate()[0]
+        failed |= proc.returncode
+        print("%-10s %s" % (name, text.splitlines()[-1]))
+        if proc.returncode:
+            print(text)
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        sys.exit(run_all())
     if os.environ.get("INJECT_TEST_NS") != "1":
         os.environ["INJECT_TEST_NS"] = "1"
         os.execvp("unshare", ["unshare", "-Urn", sys.executable,

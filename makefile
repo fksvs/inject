@@ -1,11 +1,12 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -Werror -Wpedantic
+OPTFLAGS = -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -fstack-protector-strong
 
 # Track included headers, so that changing one rebuilds what uses it
 CPPFLAGS += -MMD -MP
 
 # Debug build flags
-DEBUG_FLAGS = -g -O0 -DDEBUG
+DEBUG_FLAGS = -g -O0
 
 # Installation paths
 PREFIX = /usr/local
@@ -18,10 +19,13 @@ TARGET = inject
 
 # Default target
 $(TARGET) : $(OBJECTS)
-	$(CC) $(CFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) $(OPTFLAGS) -o $@ $^
+
+%.o : %.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OPTFLAGS) -c -o $@ $<
 
 # Debug build
-debug: CFLAGS += $(DEBUG_FLAGS)
+debug: OPTFLAGS = $(DEBUG_FLAGS)
 debug: clean $(TARGET)
 
 # Install target
